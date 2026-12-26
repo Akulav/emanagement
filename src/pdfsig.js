@@ -6,6 +6,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { tr } = require('./i18n');
 
 // ---------- citire DER/BER minimală ----------
 function readNode(buf, pos, end = buf.length) {
@@ -252,6 +253,7 @@ function checkSignature(si, cert) {
 }
 
 // Verifică un CMS detașat peste `signed` (octeții acoperiți). Întoarce detaliile primului semnatar.
+// `signed` este o listă de bucăți, ca un PDF mare să nu fie copiat în memorie pentru fiecare semnătură.
 function verifyCms(der, signed) {
   const sd = parseSignedData(der);
   const si = sd.signerInfos[0];
@@ -261,7 +263,7 @@ function verifyCms(der, signed) {
   const digestName = DIGESTS[si.digestOid];
   if (!digestName) throw new Error('algoritm de rezumat necunoscut');
   const md = a.get(OID.messageDigest);
-  const intact = !!md && octets(md[0]).equals(crypto.createHash(digestName).update(signed).digest());
+  const intact = !!md && octets(md[0]).equals(signed.reduce((h, part) => h.update(part), crypto.createHash(digestName)).digest());
   const candidates = sd.certs.filter((c) => !si.serial || c.serialNumber.toUpperCase().replace(/^(00)+(?=.)/, '') === si.serial);
   const cert = candidates.find((c) => checkSignature(si, c)) || null;
   const st = a.get(OID.signingTime);
@@ -281,7 +283,7 @@ function checkTimestamp(si, trust) {
     const alg = DIGESTS[oid(kids(imprint[0])[0])];
     const genTime = asnTime(f[4]);
     const imprintOk = !!alg && octets(imprint[1]).equals(crypto.createHash(alg).update(si.signature).digest());
-    const v = verifyCms(der, sd.eContent);
+    const v = verifyCms(der, [sd.eContent]);
     const chain = v.cert ? buildChain(v.cert, v.sd.certs, trust) : { trusted: false };
     return { time: genTime, ok: imprintOk && v.intact && v.signatureOk, trusted: chain.trusted, authority: v.cert ? certName(v.cert) : '' };
   } catch {
@@ -292,6 +294,8 @@ function checkTimestamp(si, trust) {
 // ---------- PDF ----------
 // Fiecare semnătură are /ByteRange [a b c d]: octeții semnați sunt [a, a+b) și [c, c+d);
 // între ele se află /Contents <...>, adică semnătura CMS în hexazecimal.
+// Un fișier poate declara oricât de multe intervale; peste această limită restul nu se mai verifică (fișier nevalid).
+const MAX_SIGNATURES = 100;
 function findSignatures(pdf) {
   const text = pdf.toString('latin1');
   const out = [];
@@ -302,17 +306,23 @@ function findSignatures(pdf) {
     const key = m.slice(1).join(' ');
     if (seen.has(key)) continue;
     seen.add(key);
+    if (out.length >= MAX_SIGNATURES) {
+      out.push({ range: [a, b, c, d], broken: true });
+      break;
+    }
     if (a !== 0 || b <= 0 || c <= b || c + d > pdf.length) {
       out.push({ range: [a, b, c, d], broken: true });
       continue;
     }
-    const hex = text.slice(b, c).replace(/[\s<>]/g, '');
+    // Între cele două intervale trebuie să fie doar valoarea semnăturii: orice altceva ar fi conținut nesemnat.
+    const gap = text.slice(b, c);
+    const hex = /^\s*<[0-9a-f\s]*>\s*$/i.test(gap) ? gap.replace(/[\s<>]/g, '') : '';
     let der = null;
     try {
       const bytes = Buffer.from(hex, 'hex');
       der = bytes.subarray(0, readNode(bytes, 0).end); // fără completarea cu zerouri
     } catch {}
-    out.push({ range: [a, b, c, d], der, signed: Buffer.concat([pdf.subarray(a, a + b), pdf.subarray(c, c + d)]), broken: !der });
+    out.push({ range: [a, b, c, d], der, signed: [pdf.subarray(a, a + b), pdf.subarray(c, c + d)], broken: !der });
   }
   return out.sort((x, y) => x.range[2] + x.range[3] - (y.range[2] + y.range[3]));
 }
@@ -324,21 +334,26 @@ function verifyPdf(buf, dataDir) {
   return sigs.map((s, i) => {
     const r = { index: i + 1, status: 'invalid', problems: [], notes: [], coversWholeFile: !s.broken && s.range[2] + s.range[3] === buf.length };
     if (s.broken) {
-      r.problems.push('Semnătura este deteriorată și nu poate fi citită.');
+      r.problems.push(tr('Semnătura este deteriorată și nu poate fi citită.'));
       return r;
     }
     let v;
     try {
       v = verifyCms(s.der, s.signed);
     } catch (e) {
-      r.problems.push('Semnătura nu poate fi citită (' + e.message + ').');
+      r.problems.push(tr`Semnătura nu poate fi citită (${tr(e.message)}).`);
       return r;
     }
-    const ts = checkTimestamp(v.si, trust);
+    let ts;
+    try {
+      ts = checkTimestamp(v.si, trust);
+    } catch {
+      ts = { time: null, ok: false, trusted: false, authority: '' }; // atribute nesemnate deteriorate
+    }
     const at = ts && ts.ok && ts.time ? ts.time : v.signingTime || new Date();
     Object.assign(r, { signingTime: v.signingTime, timestamp: ts });
-    if (!v.intact) r.problems.push('Documentul a fost modificat după semnare.');
-    if (!v.signatureOk) r.problems.push('Semnătura criptografică nu corespunde certificatului.');
+    if (!v.intact) r.problems.push(tr('Documentul a fost modificat după semnare.'));
+    if (!v.signatureOk) r.problems.push(tr('Semnătura criptografică nu corespunde certificatului.'));
     const cert = v.cert || v.sd.certs[0];
     if (cert) {
       const { chain, trusted } = buildChain(cert, v.sd.certs, trust);
@@ -352,13 +367,20 @@ function verifyPdf(buf, dataDir) {
         chain: chain.map(certName),
         trusted,
       });
-      if (!trusted) r.problems.push('Certificatul nu provine de la o autoritate de certificare cunoscută.');
-      if (!chain.every((c) => validAt(c, at))) r.problems.push('Certificatul nu era valabil la momentul semnării.');
-      else if (!validAt(cert, new Date())) r.notes.push('Certificatul a expirat între timp; semnătura rămâne valabilă pentru momentul semnării.');
-    } else r.problems.push('Semnătura nu conține certificatul semnatarului.');
-    if (ts && !ts.ok) r.problems.push('Marca temporală nu este validă.');
-    if (!r.coversWholeFile) r.notes.push(i < sigs.length - 1 ? 'După această semnătură au fost adăugate altele (versiunile următoare).' : 'Documentul a fost completat după ultima semnătură.');
-    r.notes.push('Revocarea certificatului nu a fost verificată (necesită acces la internet).');
+      if (!trusted) r.problems.push(tr('Certificatul nu provine de la o autoritate de certificare cunoscută.'));
+      if (!chain.every((c) => validAt(c, at))) r.problems.push(tr('Certificatul nu era valabil la momentul semnării.'));
+      else if (!validAt(cert, new Date())) r.notes.push(tr('Certificatul a expirat între timp; semnătura rămâne valabilă pentru momentul semnării.'));
+    } else r.problems.push(tr('Semnătura nu conține certificatul semnatarului.'));
+    if (ts && !ts.ok) r.problems.push(tr('Marca temporală nu este validă.'));
+    if (!r.coversWholeFile) {
+      if (i < sigs.length - 1) r.notes.push(tr('După această semnătură au fost adăugate altele (versiunile următoare).'));
+      // Ce urmează după ultima semnătură nu este acoperit de niciuna și poate schimba ce se vede în document, deci nu este
+      // „validă”, ci „cu observații”. (Unele programe adaugă aici legitim datele de validare a certificatului.)
+      else if (buf.subarray(s.range[2] + s.range[3]).toString('latin1').trim()) {
+        r.problems.push(tr('Fișierul conține date adăugate după ultima semnătură, pe care nimeni nu le-a semnat; verificați conținutul.'));
+      }
+    };
+    r.notes.push(tr('Revocarea certificatului nu a fost verificată (necesită acces la internet).'));
     const cryptoOk = v.intact && v.signatureOk;
     r.status = !cryptoOk ? 'invalid' : r.problems.length ? 'warning' : 'valid';
     return r;

@@ -40,14 +40,17 @@ jobs:
       - name: Every source file parses
         run: |
           for f in src/*.js scripts/*.js; do node --check "$f"; done
-          node --input-type=module --check < public/app.js
+          for f in public/app.js public/i18n.js public/en.js; do node --input-type=module --check < "$f"; done
+      - name: Every text has an English translation
+        run: node scripts/check-i18n.js
       - name: The server starts and serves the app
         run: |
           export DATA_DIR="$RUNNER_TEMP/data" PORT=3080
           node src/server.js > server.log 2>&1 &
           for i in $(seq 1 30); do curl -sf http://localhost:3080/ > /dev/null && break; sleep 1; done
-          curl -sf http://localhost:3080/ | grep -q "e-Management ANSC"
+          curl -sf http://localhost:3080/ | grep -q "<title>e-Management</title>"
           curl -sf http://localhost:3080/app.js > /dev/null
+          curl -sf http://localhost:3080/lang.js | grep -q EM_DEFAULT_LANG
           curl -sf http://localhost:3080/vendor/vue.js > /dev/null
           test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:3080/api/me)" = "401"
           cat server.log

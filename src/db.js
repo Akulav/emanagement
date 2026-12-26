@@ -4,12 +4,16 @@ const { DatabaseSync } = require('node:sqlite');
 const path = require('node:path');
 const fs = require('node:fs');
 const crypto = require('node:crypto');
+const { promisify } = require('node:util');
+const { trd, setDefaultLang, getDefaultLang } = require('./i18n');
 
 const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(__dirname, '..', 'data'));
 const UPLOAD_DIR = path.join(DATA_DIR, 'uploads');
 fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 
-const db = new DatabaseSync(path.join(DATA_DIR, 'ansc.db'));
+const DB_FILE = path.join(DATA_DIR, 'emanagement.db');
+adoptOldDatabase();
+const db = new DatabaseSync(DB_FILE);
 db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
 
 db.exec(`
@@ -162,13 +166,16 @@ CREATE TABLE IF NOT EXISTS api_tokens (
 );
 `);
 
+// Limba implicită: cea din Setări; o instalare nouă o ia din APP_LANG (implicit româna).
+setDefaultLang(db.prepare("SELECT value FROM settings WHERE key = 'default_lang'").get()?.value);
+
 // Bazele de date create de versiunile de dinainte de 1.0.1 nu au toate coloanele de mai sus și nu se mai
 // actualizează automat: se pornește o dată versiunea 1.0.1 (care le adaugă), apoi această versiune.
 const REQUIRED = { users: ['phone'], documents: ['review_until'], document_signers: ['position'], document_files: ['signed_by_name', 'version', 'edited_at'] };
 for (const [table, cols] of Object.entries(REQUIRED)) {
   const have = new Set(db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name));
   if (!cols.every((c) => have.has(c))) {
-    console.error(`Baza de date din ${DATA_DIR} provine dintr-o versiune mai veche de 1.0.1. Porniți o dată versiunea 1.0.1, apoi pe aceasta.`);
+    console.error(trd`Baza de date din ${DATA_DIR} provine dintr-o versiune mai veche de 1.0.1. Porniți o dată versiunea 1.0.1, apoi pe aceasta.`);
     process.exit(1);
   }
 }
@@ -204,6 +211,8 @@ if (!columns('document_signers').includes('file_id')) {
     db.exec('DROP TABLE document_signers_old');
   });
 }
+// limba interfeței și a e-mailurilor pentru fiecare cont ('' = limba implicită a instalației)
+addColumn('users', 'lang', "TEXT NOT NULL DEFAULT ''");
 // înlocuitorul pe durata absenței: semnează în locul persoanei absente, în loc ca aceasta să treacă la final
 addColumn('absences', 'substitute_id', 'INTEGER REFERENCES users(id) ON DELETE SET NULL');
 // cine a semnat efectiv, când a semnat un înlocuitor
@@ -344,7 +353,31 @@ CREATE TABLE IF NOT EXISTS document_favorites (
 );
 `);
 
-const INITIAL_PASSWORD_FILE = path.join(DATA_DIR, 'parola-initiala-admin.txt');
+const INITIAL_PASSWORD_FILE = path.join(DATA_DIR, 'initial-admin-password.txt');
+
+// Până la versiunea 2.0.7 baza de date avea alt nume. Singurul fișier .db din folder este redenumit, după ce jurnalul
+// WAL este scris în el; dacă altă instanță îl folosește încă, pornirea se oprește în loc să creeze o bază goală.
+function adoptOldDatabase() {
+  if (fs.existsSync(DB_FILE)) return;
+  const old = fs.readdirSync(DATA_DIR).filter((n) => /\.db$/i.test(n));
+  if (!old.length) return;
+  try {
+    if (old.length > 1) throw new Error(old.join(', '));
+    const file = path.join(DATA_DIR, old[0]);
+    const prev = new DatabaseSync(file);
+    try {
+      if (!prev.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'documents'").get()) throw new Error(old[0]);
+      // schimbarea modului reușește doar dacă nimeni altcineva nu are baza de date deschisă
+      prev.exec('PRAGMA journal_mode = DELETE');
+    } finally {
+      prev.close();
+    }
+    fs.renameSync(file, DB_FILE);
+  } catch (e) {
+    console.error(trd`Baza de date existentă din ${DATA_DIR} nu a putut fi preluată (${e.message}). Opriți orice altă instanță a aplicației sau redenumiți manual fișierul bazei de date în emanagement.db.`);
+    process.exit(1);
+  }
+}
 
 function tx(fn) {
   db.exec('BEGIN');
@@ -364,6 +397,12 @@ function hashPassword(password) {
   return salt.toString('hex') + ':' + hash.toString('hex');
 }
 
+async function hashPasswordAsync(password) {
+  const salt = crypto.randomBytes(16);
+  const hash = await promisify(crypto.scrypt)(password, salt, 64);
+  return salt.toString('hex') + ':' + hash.toString('hex');
+}
+
 function checkPassword(password, stored) {
   const [saltHex, hashHex] = String(stored).split(':');
   if (!saltHex || !hashHex) return false;
@@ -379,15 +418,16 @@ if (!db.prepare('SELECT 1 FROM users LIMIT 1').get()) {
   const initial = crypto.randomBytes(12).toString('base64url');
   fs.writeFileSync(
     INITIAL_PASSWORD_FILE,
-    `Utilizator: admin\nParola: ${initial}\n\nLa prima autentificare sistemul cere o parolă nouă, iar acest fișier este șters automat.\n`,
+    trd`Utilizator: admin\nParola: ${initial}\n\nLa prima autentificare sistemul cere o parolă nouă, iar acest fișier este șters automat.\n`,
     { mode: 0o600 }
   );
-  console.log(`\nCont inițial creat — utilizator: admin, parola: ${initial}\n(salvată și în ${INITIAL_PASSWORD_FILE})\n`);
+  console.log(trd`\nCont inițial creat — utilizator: admin, parola: ${initial}\n(salvată și în ${INITIAL_PASSWORD_FILE})\n`);
   tx(() => {
     db.prepare(
-      "INSERT INTO users (username, full_name, position, role, pass_hash, must_change) VALUES ('admin', 'Administrator', 'Administrator de sistem', 'admin', ?, 1)"
-    ).run(hashPassword(initial));
-    db.prepare("INSERT INTO units (name, type) VALUES ('Agenția Națională pentru Soluționarea Contestațiilor', 'Instituție')").run();
+      "INSERT INTO users (username, full_name, position, role, pass_hash, must_change) VALUES ('admin', 'Administrator', ?, 'admin', ?, 1)"
+    ).run(trd('Administrator de sistem'), hashPassword(initial));
+    db.prepare("INSERT OR IGNORE INTO settings (key, value) VALUES ('default_lang', ?)").run(getDefaultLang());
+    db.prepare('INSERT INTO units (name, type) VALUES (?, ?)').run(trd('Instituția'), trd('Instituție'));
     const cat = db.prepare('INSERT INTO categories (name, color, sort) VALUES (?, ?, ?)');
     const tag = db.prepare('INSERT INTO tags (category_id, name) VALUES (?, ?)');
     const seed = [
@@ -396,11 +436,11 @@ if (!db.prepare('SELECT 1 FROM users LIMIT 1').get()) {
       ['Ordine și dispoziții', '#9a3412', ['Ordine', 'Dispoziții']],
     ];
     seed.forEach(([name, color, tags], i) => {
-      const id = Number(cat.run(name, color, i).lastInsertRowid);
-      for (const t of tags) tag.run(id, t);
+      const id = Number(cat.run(trd(name), color, i).lastInsertRowid);
+      for (const t of tags) tag.run(id, trd(t));
     });
   });
 }
 db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(Date.now());
 
-module.exports = { db, tx, migrateSigning, hashPassword, checkPassword, UPLOAD_DIR, DATA_DIR, INITIAL_PASSWORD_FILE };
+module.exports = { db, tx, migrateSigning, hashPassword, hashPasswordAsync, checkPassword, UPLOAD_DIR, DATA_DIR, INITIAL_PASSWORD_FILE };

@@ -11,6 +11,7 @@ const path = require('node:path');
 const fs = require('node:fs');
 const zlib = require('node:zlib');
 const crypto = require('node:crypto');
+const { tr, currentLang, isLang } = require('./i18n');
 
 const PROTOCOL_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05'];
 const MAX_TEXT = 200000; // cel mult atâtea caractere dintr-un fișier, într-un singur răspuns
@@ -30,7 +31,7 @@ function zipEntries(buf) {
       break;
     }
   }
-  if (eocd < 0) throw new Error('arhivă ZIP nevalidă');
+  if (eocd < 0) throw new Error(tr('arhivă ZIP nevalidă'));
   const count = buf.readUInt16LE(eocd + 10);
   let p = buf.readUInt32LE(eocd + 16);
   const entries = new Map();
@@ -56,7 +57,7 @@ function zipEntries(buf) {
     else if (e.method === 8) out = zlib.inflateRawSync(data, { maxOutputLength: Math.max(1, budget) });
     else return null;
     budget -= out.length;
-    if (budget < 0) throw new Error('fișierul conține prea mult text');
+    if (budget < 0) throw new Error(tr('fișierul conține prea mult text'));
     return out.toString('utf8');
   };
   return { names: [...entries.keys()], read };
@@ -112,17 +113,20 @@ function dropElements(s, tag) {
   }
   return out + s.slice(i);
 }
+// Celulele goale adăugate pentru aliniere, în tot fișierul: rânduri mici cu o singură celulă în ultima coloană ar
+// produce altfel gigaocteți de tab-uri.
+const MAX_PADDING = 2_000_000;
 const MAX_COLUMNS = 16384; // Excel: coloanele A…XFD
 const natural = (a, b) => a.localeCompare(b, undefined, { numeric: true });
 
 function docxText(zip) {
   const xml = zip.read('word/document.xml');
-  if (xml === null) throw new Error('documentul Word nu conține word/document.xml');
+  if (xml === null) throw new Error(tr('documentul Word nu conține word/document.xml'));
   return stripXml(xml.replace(/<w:tab\/>/g, '\t').replace(/<w:br[^<>]*\/>/g,'\n').replace(/<\/w:p>/g, '\n'));
 }
 function pptxText(zip) {
   const slides = zip.names.filter((n) => /^ppt\/slides\/slide\d+\.xml$/.test(n)).sort(natural);
-  return slides.map((n, i) => `--- Diapozitivul ${i + 1} ---\n` + stripXml((zip.read(n) || '').replace(/<\/a:p>/g, '\n'))).join('\n');
+  return slides.map((n, i) => tr`--- Diapozitivul ${i + 1} ---` + '\n' + stripXml((zip.read(n) || '').replace(/<\/a:p>/g, '\n'))).join('\n');
 }
 function xlsxText(zip) {
   const shared = [];
@@ -130,8 +134,9 @@ function xlsxText(zip) {
   if (sst) for (const si of elements(sst, 'si')) shared.push(stripXml(dropElements(si.body, 'rPh')));
   const sheets = zip.names.filter((n) => /^xl\/worksheets\/sheet\d+\.xml$/.test(n)).sort(natural);
   const out = [];
+  let padding = MAX_PADDING;
   sheets.forEach((n, i) => {
-    out.push(`--- Foaia ${i + 1} ---`);
+    out.push(tr`--- Foaia ${i + 1} ---`);
     for (const row of elements(zip.read(n) || '', 'row')) {
       const cells = [];
       for (const { attrs, body } of elements(row.body, 'c')) {
@@ -146,6 +151,8 @@ function xlsxText(zip) {
         if (/t="s"/.test(attrs)) val = shared[Number(v)] ?? '';
         else if (/t="inlineStr"/.test(attrs)) val = stripXml(body);
         else if (v !== undefined) val = decodeXml(v);
+        padding -= Math.max(0, col - cells.length);
+        if (padding < 0) throw new Error(tr('foaia de calcul are prea multe celule goale'));
         while (cells.length < col) cells.push('');
         cells[col] = val.replace(/[\t\n]+/g, ' ');
       }
@@ -156,7 +163,7 @@ function xlsxText(zip) {
 }
 function odfText(zip) {
   const xml = zip.read('content.xml');
-  if (xml === null) throw new Error('fișierul OpenDocument nu conține content.xml');
+  if (xml === null) throw new Error(tr('fișierul OpenDocument nu conține content.xml'));
   return stripXml(xml.replace(/<text:tab\/>/g, '\t').replace(/<text:line-break\/>/g, '\n').replace(/<\/text:(p|h)>/g, '\n'));
 }
 const OFFICE_TEXT = { '.docx': docxText, '.pptx': pptxText, '.xlsx': xlsxText, '.odt': odfText, '.ods': odfText, '.odp': odfText };
@@ -176,7 +183,7 @@ module.exports = function registerMcp(app, h) {
     const row = token
       ? db
           .prepare(
-            `SELECT t.id AS token_id, t.name AS token_name, t.can_write, u.id, u.username, u.full_name, u.position, u.email, u.unit_id, u.role, u.must_change, u.created_at
+            `SELECT t.id AS token_id, t.name AS token_name, t.can_write, u.id, u.username, u.full_name, u.position, u.email, u.unit_id, u.role, u.must_change, u.created_at, u.lang
              FROM api_tokens t JOIN users u ON u.id = t.user_id
              WHERE t.token_hash = ? AND t.expires_at > datetime('now') AND u.active = 1`
           )
@@ -184,13 +191,15 @@ module.exports = function registerMcp(app, h) {
       : null;
     if (!row) {
       h.recordFail(ipKey, 30);
-      reply.header('WWW-Authenticate', 'Bearer realm="e-Management ANSC"');
+      reply.header('WWW-Authenticate', 'Bearer realm="e-Management"');
       throw fail(401, 'Jeton de acces invalid, expirat sau revocat.');
     }
     if (row.must_change) throw fail(403, 'Titularul jetonului trebuie să își schimbe mai întâi parola în aplicație.');
     const { token_id, token_name, can_write, ...user } = row;
     // momentul ultimei folosiri, scris cel mult o dată la 5 minute
     db.prepare("UPDATE api_tokens SET last_used_at = datetime('now') WHERE id = ? AND (last_used_at IS NULL OR last_used_at < datetime('now', '-5 minutes'))").run(token_id);
+    // fără antetul X-Lang, asistentul primește textele în limba contului
+    if (!isLang(req.headers['x-lang']) && isLang(user.lang)) req.i18n.lang = user.lang;
     req.user = user;
     req.viaToken = token_name;
     req.tokenWrite = !!can_write;
@@ -214,15 +223,15 @@ module.exports = function registerMcp(app, h) {
   // Starea semnării unui PDF (fiecare are lanțul lui) și, pe scurt, a tuturor fișierelor unui document.
   const fileStatus = (f) => {
     if (!f.signers.length) return null;
-    if (f.refusal) return `refuzat de ${f.refusal.name}: ${f.refusal.reason}; semnăturile au fost anulate, autorul trebuie să repună fișierul în circulație`;
+    if (f.refusal) return tr`refuzat de ${f.refusal.name}: ${f.refusal.reason}; semnăturile au fost anulate, autorul trebuie să repună fișierul în circulație`;
     const done = f.signers.filter((x) => x.signed_at).length;
-    if (done === f.signers.length) return 'semnat de toți';
+    if (done === f.signers.length) return tr('semnat de toți');
     const turn = f.signers.find((x) => x.id === f.signTurn);
-    return `${done}/${f.signers.length} semnături; la rând: ${turn ? turn.name : '—'}`;
+    return tr`${done}/${f.signers.length} semnături; la rând: ${turn ? turn.name : '—'}`;
   };
   const signStatus = (d) => {
     const parts = d.files.filter((f) => f.signers.length).map((f) => `${f.name}: ${fileStatus(f)}`);
-    return parts.length ? parts.join(' | ') : 'fără semnatari';
+    return parts.length ? parts.join(' | ') : tr('fără semnatari');
   };
   // „signers” din argumente -> forma așteptată de readDoc: { f12: [id…] } (fișier existent), { n0: [id…] } (al câtelea
   // fișier atașat acum). Fișierul se indică prin id (existent) sau prin nume (atașat acum sau existent).
@@ -241,7 +250,7 @@ module.exports = function registerMcp(app, h) {
         const ex = existing.find((f) => f.name.toLowerCase() === nm);
         key = i >= 0 ? 'n' + i : ex ? 'f' + ex.id : null;
       }
-      if (!key) throw fail(400, `Fișierul „${ref}” din „signers” nu se află în document.`);
+      if (!key) throw fail(400, tr`Fișierul „${ref}” din „signers” nu se află în document.`);
       out[key] = ids(e.signer_ids);
     }
     return out;
@@ -249,7 +258,7 @@ module.exports = function registerMcp(app, h) {
   const fileNames = (list) => (Array.isArray(list) ? list.map((f) => h.fileName(f?.name)) : []);
   function getDoc(req, id) {
     const d = isId(id) ? h.listDocuments(req.user, id)[0] : null;
-    if (!d) throw fail(404, `Documentul #${id} nu a fost găsit sau nu aveți acces la el.`);
+    if (!d) throw fail(404, tr`Documentul #${id} nu a fost găsit sau nu aveți acces la el.`);
     return d;
   }
   function accessibleFile(req, fileId) {
@@ -259,7 +268,7 @@ module.exports = function registerMcp(app, h) {
           .prepare(`SELECT f.id, f.name, f.stored, f.size, f.document_id FROM document_files f JOIN documents d ON d.id = f.document_id WHERE f.id = ? AND ${acc.sql}`)
           .get(fileId, ...acc.params)
       : null;
-    if (!f || !fs.existsSync(path.join(UPLOAD_DIR, f.stored))) throw fail(404, `Fișierul #${fileId} nu a fost găsit sau nu aveți acces la el.`);
+    if (!f || !fs.existsSync(path.join(UPLOAD_DIR, f.stored))) throw fail(404, tr`Fișierul #${fileId} nu a fost găsit sau nu aveți acces la el.`);
     return f;
   }
   // Fișierele trimise de asistent (base64 sau text) se scriu pe disc la fel ca o încărcare din pagină.
@@ -273,12 +282,12 @@ module.exports = function registerMcp(app, h) {
         const name = h.fileName(f?.name);
         if (!name) throw fail(400, 'Fiecare fișier are nevoie de un nume (cu extensie, ex. „raport.docx”).');
         // aceleași tipuri interzise ca la încărcarea din pagină (programe și scripturi)
-        if (h.BLOCKED_EXT.has(path.extname(name).toLowerCase())) throw fail(400, `Fișierele de tip ${path.extname(name).toLowerCase()} (programe și scripturi) nu se pot încărca.`);
+        if (h.BLOCKED_EXT.has(path.extname(name).toLowerCase())) throw fail(400, tr`Fișierele de tip ${path.extname(name).toLowerCase()} (programe și scripturi) nu se pot încărca.`);
         let data;
         if (typeof f.content_base64 === 'string') data = Buffer.from(f.content_base64, 'base64');
         else if (typeof f.text === 'string') data = Buffer.from(f.text, 'utf8');
-        else throw fail(400, `Fișierul „${name}” nu are conținut („content_base64” sau „text”).`);
-        if (!data.length) throw fail(400, `Fișierul „${name}” este gol.`);
+        else throw fail(400, tr`Fișierul „${name}” nu are conținut („content_base64” sau „text”).`);
+        if (!data.length) throw fail(400, tr`Fișierul „${name}” este gol.`);
         if (data.length > MAX_FILE) throw fail(413, 'Fișierul depășește limita de 50 MB.');
         const stored = crypto.randomBytes(16).toString('hex');
         fs.writeFileSync(path.join(UPLOAD_DIR, stored), data);
@@ -346,7 +355,7 @@ module.exports = function registerMcp(app, h) {
           username: req.user.username,
           full_name: req.user.full_name,
           position: req.user.position,
-          role: { admin: 'administrator', editor: 'editor (poate adăuga documente)', user: 'angajat (doar citire și semnare)' }[req.user.role],
+          role: { admin: tr('administrator'), editor: tr('editor (poate adăuga documente)'), user: tr('angajat (doar citire și semnare)') }[req.user.role],
           unit: unit ? unit.name : null,
           token: req.viaToken,
           token_can_write: req.tokenWrite,
@@ -463,7 +472,7 @@ module.exports = function registerMcp(app, h) {
                   id: x.id,
                   name: x.name,
                   signed_at: x.signed_at,
-                  absent_today: x.absent ? `${x.absent.kind} până la ${x.absent.to_date}${x.absent.substitute_name ? ', înlocuit de ' + x.absent.substitute_name : ''}` : undefined,
+                  absent_today: x.absent ? tr`${tr(x.absent.kind)} până la ${x.absent.to_date}` + (x.absent.substitute_name ? tr`, înlocuit de ${x.absent.substitute_name}` : '') : undefined,
                   signed_by_substitute: x.signed_by_name || undefined,
                   inactive: x.active ? undefined : true,
                 }))
@@ -502,13 +511,13 @@ module.exports = function registerMcp(app, h) {
         h.markSeen(req.user.id, f.document_id);
         audit(req, 'fișier citit', `#${f.document_id} ${f.name}`);
         if (ext === '.pdf' || IMAGE_TYPES[ext]) {
-          if (f.size > MAX_BLOB) throw fail(400, `„${f.name}” are ${(f.size / 1048576).toFixed(1)} MB; prin MCP se trimit doar fișiere de până la 10 MB.`);
+          if (f.size > MAX_BLOB) throw fail(400, tr`„${f.name}” are ${(f.size / 1048576).toFixed(1)} MB; prin MCP se trimit doar fișiere de până la 10 MB.`);
           const data = (await fs.promises.readFile(file)).toString('base64');
           if (IMAGE_TYPES[ext]) return { content: [{ type: 'image', data, mimeType: IMAGE_TYPES[ext] }] };
           return {
             content: [
-              { type: 'text', text: `PDF „${f.name}” (${f.size} octeți), atașat mai jos.` },
-              { type: 'resource', resource: { uri: `ansc://files/${f.id}`, mimeType: 'application/pdf', blob: data } },
+              { type: 'text', text: tr`PDF „${f.name}” (${f.size} octeți), atașat mai jos.` },
+              { type: 'resource', resource: { uri: `emanagement://files/${f.id}`, mimeType: 'application/pdf', blob: data } },
             ],
           };
         }
@@ -517,12 +526,12 @@ module.exports = function registerMcp(app, h) {
           try {
             text = OFFICE_TEXT[ext](zipEntries(await fs.promises.readFile(file)));
           } catch (e) {
-            throw fail(400, `Textul din „${f.name}” nu a putut fi extras: ${e.message}.`);
+            throw fail(400, tr`Textul din „${f.name}” nu a putut fi extras: ${e.message}.`);
           }
         } else if (TEXT_EXT.includes(ext)) {
           text = await fs.promises.readFile(file, 'utf8');
         } else {
-          throw fail(400, `Din fișierele „${ext || 'fără extensie'}” nu se poate extrage textul. Formate acceptate: PDF, imagini, ${[...Object.keys(OFFICE_TEXT), ...TEXT_EXT].join(' ')}.`);
+          throw fail(400, tr`Din fișierele „${ext || tr('fără extensie')}” nu se poate extrage textul. Formate acceptate: PDF, imagini, ${[...Object.keys(OFFICE_TEXT), ...TEXT_EXT].join(' ')}.`);
         }
         text = text.replace(/\n{3,}/g, '\n\n').trim();
         const offset = Math.max(0, Number(a.offset) || 0);
@@ -533,7 +542,7 @@ module.exports = function registerMcp(app, h) {
           content: [
             {
               type: 'text',
-              text: `Fișierul „${f.name}” (documentul #${f.document_id}), caracterele ${offset}–${offset + part.length} din ${text.length}${more ? ` — continuați cu offset=${offset + part.length}` : ''}:\n\n${part}`,
+              text: tr`Fișierul „${f.name}” (documentul #${f.document_id}), caracterele ${offset}–${offset + part.length} din ${text.length}` + (more ? tr` — continuați cu offset=${offset + part.length}` : '') + `:\n\n${part}`,
             },
           ],
         };
@@ -573,7 +582,7 @@ module.exports = function registerMcp(app, h) {
             unit: m.units.get(u.unit_id),
             email: u.email || undefined,
             phone: u.phone || undefined,
-            absent_today: away.has(u.id) ? `${away.get(u.id).kind} până la ${away.get(u.id).to_date}` : undefined,
+            absent_today: away.has(u.id) ? tr`${tr(away.get(u.id).kind)} până la ${away.get(u.id).to_date}` : undefined,
           }))
           .filter((u) => words.every((w) => norm([u.full_name, u.position, u.unit].join(' ')).includes(w)));
         return json(people);
@@ -711,18 +720,30 @@ module.exports = function registerMcp(app, h) {
     },
   ];
   const byName = new Map(tools.map((t) => [t.name, t]));
+  // Descrierile instrumentelor, în limba cererii (calculate o singură dată pentru fiecare limbă).
+  const localize = (v) => {
+    if (Array.isArray(v)) return v.map(localize);
+    if (!v || typeof v !== 'object') return v;
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, (k === 'title' || k === 'description') && typeof x === 'string' ? tr(x) : localize(x)]));
+  };
+  const listed = new Map();
+  const toolList = () => {
+    const lang = currentLang();
+    if (!listed.has(lang)) listed.set(lang, localize(tools.map(({ run, ...t }) => t)));
+    return listed.get(lang);
+  };
 
   const INSTRUCTIONS =
-    'e-Management ANSC: sistemul intern de documente al Agenției Naționale pentru Soluționarea Contestațiilor. ' +
+    'e-Management: sistemul intern de documente al instituției. ' +
     'Lucrați în numele utilizatorului indicat de whoami și vedeți doar documentele la care are acces. ' +
     'Documentele au fișiere atașate și etichete grupate pe categorii. Se semnează doar PDF-urile: fiecare PDF are, opțional, propriul lanț de semnatari, care semnează pe rând ' +
     '(semnarea cere tokenul fizic al persoanei, deci nu se poate face prin acest server). ' +
     'Căutați cu search_documents, citiți cu get_document și read_file; id-urile pentru persoane, subdiviziuni și etichete vin din list_people, list_units, list_categories. ' +
-    'Înainte de a crea sau modifica un document, confirmați cu utilizatorul conținutul și semnatarii. Interfața și datele sunt în limba română.';
+    'Înainte de a crea sau modifica un document, confirmați cu utilizatorul conținutul și semnatarii.';
 
   async function handle(req, msg) {
     const isRequest = msg && typeof msg === 'object' && msg.jsonrpc === '2.0' && typeof msg.method === 'string';
-    if (!isRequest) return { jsonrpc: '2.0', id: msg?.id ?? null, error: { code: -32600, message: 'Cerere JSON-RPC invalidă.' } };
+    if (!isRequest) return { jsonrpc: '2.0', id: msg?.id ?? null, error: { code: -32600, message: tr('Cerere JSON-RPC invalidă.') } };
     if (msg.id === undefined || msg.id === null) return null; // notificare (ex. notifications/initialized): fără răspuns
     const ok = (result) => ({ jsonrpc: '2.0', id: msg.id, result });
     const p = msg.params || {};
@@ -731,32 +752,34 @@ module.exports = function registerMcp(app, h) {
         return ok({
           protocolVersion: PROTOCOL_VERSIONS.includes(p.protocolVersion) ? p.protocolVersion : PROTOCOL_VERSIONS[0],
           capabilities: { tools: { listChanged: false } },
-          serverInfo: { name: 'e-management-ansc', title: 'e-Management ANSC', version: VERSION },
-          instructions: INSTRUCTIONS,
+          serverInfo: { name: 'e-management', title: 'e-Management', version: VERSION },
+          instructions: tr(INSTRUCTIONS),
         });
       case 'ping':
         return ok({});
       case 'tools/list':
-        return ok({ tools: tools.map(({ run, ...t }) => t) });
+        return ok({ tools: toolList() });
       case 'tools/call': {
         const tool = byName.get(p.name);
-        if (!tool) return { jsonrpc: '2.0', id: msg.id, error: { code: -32602, message: `Instrument necunoscut: ${p.name}` } };
+        if (!tool) return { jsonrpc: '2.0', id: msg.id, error: { code: -32602, message: tr`Instrument necunoscut: ${p.name}` } };
         const args = p.arguments && typeof p.arguments === 'object' && !Array.isArray(p.arguments) ? p.arguments : {};
         try {
           return ok(await tool.run(req, args));
         } catch (e) {
           // erorile ajung la asistent ca rezultat (isError), ca să le poată explica sau corecta
           if (!e.expose) req.log.error(e);
-          return ok({ content: [{ type: 'text', text: e.expose ? e.message : 'Eroare internă de server.' }], isError: true });
+          return ok({ content: [{ type: 'text', text: e.expose ? e.message : tr('Eroare internă de server.') }], isError: true });
         }
       }
       default:
-        return { jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: `Metodă necunoscută: ${msg.method}` } };
+        return { jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: tr`Metodă necunoscută: ${msg.method}` } };
     }
   }
 
   // fișierele atașate vin codificate base64 în corpul JSON: limita acoperă 10 fișiere mari
-  app.post('/api/mcp', { preHandler: requireToken, bodyLimit: 100 * 1024 * 1024 }, async (req, reply) => {
+  // onRequest, nu preHandler: jetonul se verifică înainte de a citi corpul, altfel oricine din rețea ar putea trimite
+  // cereri de 100 MB pe care serverul le-ar ține în memorie.
+  app.post('/api/mcp', { onRequest: requireToken, bodyLimit: 100 * 1024 * 1024 }, async (req, reply) => {
     const body = req.body;
     if (Array.isArray(body)) {
       const out = (await Promise.all(body.slice(0, 50).map((m) => handle(req, m)))).filter(Boolean);
@@ -766,7 +789,7 @@ module.exports = function registerMcp(app, h) {
     return out || reply.code(202).send();
   });
   // Serverul nu deschide fluxuri SSE și nu păstrează sesiuni: GET și DELETE nu sunt disponibile.
-  const noStream = async (req, reply) => reply.code(405).header('Allow', 'POST').send({ error: 'Folosiți POST.' });
-  app.get('/api/mcp', { preHandler: requireToken }, noStream);
-  app.delete('/api/mcp', { preHandler: requireToken }, noStream);
+  const noStream = async (req, reply) => reply.code(405).header('Allow', 'POST').send({ error: tr('Folosiți POST.') });
+  app.get('/api/mcp', { onRequest: requireToken }, noStream);
+  app.delete('/api/mcp', { onRequest: requireToken }, noStream);
 };

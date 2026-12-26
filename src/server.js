@@ -5,11 +5,12 @@ const crypto = require('node:crypto');
 const { pipeline } = require('node:stream/promises');
 const { Readable } = require('node:stream');
 const Fastify = require('fastify');
-const { db, tx, hashPassword, checkPassword, UPLOAD_DIR, DATA_DIR, INITIAL_PASSWORD_FILE } = require('./db');
+const { db, tx, hashPassword, hashPasswordAsync, checkPassword, UPLOAD_DIR, DATA_DIR, INITIAL_PASSWORD_FILE } = require('./db');
 const mail = require('./mail');
 const backup = require('./backup');
 const pdfsig = require('./pdfsig');
 const zip = require('./zip');
+const { tr, trd, trFor, als, isLang, getDefaultLang, setDefaultLang } = require('./i18n');
 
 const PORT = Number(process.env.PORT) || 3080;
 const HOST = process.env.HOST || '0.0.0.0';
@@ -41,7 +42,8 @@ function trustProxySetting(v) {
 const app = Fastify({ logger: { level: 'warn' }, trustProxy: trustProxySetting(process.env.TRUST_PROXY) });
 
 // ---------- utilitare ----------
-const fail = (code, message) => Object.assign(new Error(message), { statusCode: code, expose: true });
+// Mesajele fixe se traduc aici; cele cu valori vin deja traduse, din tr`…`.
+const fail = (code, message) => Object.assign(new Error(tr(message)), { statusCode: code, expose: true });
 // eslint-disable-next-line no-control-regex
 const CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g;
 // Câmpurile pe un singur rând (denumiri, nume, numere) nu păstrează tab-uri și rupturi de rând: ajung în subiectul
@@ -54,7 +56,8 @@ const text = (v, max) => String(v ?? '').replace(CONTROL, '').replace(/\r\n?/g, 
 // reală, ex. „factura\u202efdp.exe”) și fără punctele / spațiile finale pe care Windows le elimină („x.exe.” → „x.exe”).
 // eslint-disable-next-line no-misleading-character-class
 const BIDI = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
-const fileName = (v) => str(path.basename(String(v ?? '').replace(/\\/g, '/')).replace(BIDI, ''), 200).replace(/[. ]+$/, '');
+// Un nume prea lung se scurtează înaintea extensiei: fără ea, un PDF nu ar mai fi recunoscut (și nu s-ar putea semna).
+const fileName = (v) => zip.shorten(str(path.basename(String(v ?? '').replace(/\\/g, '/')).replace(BIDI, ''), 2000).replace(/[. ]+$/, ''), 200);
 const isId = (n) => Number.isSafeInteger(n) && n > 0;
 const idOrNull = (v) => (v === null || v === undefined || v === '' ? null : isId(Number(v)) ? Number(v) : null);
 const idList = (v) => [...new Set((Array.isArray(v) ? v : []).slice(0, 2000).map(Number).filter(isId))];
@@ -153,6 +156,7 @@ setInterval(() => {
   for (const [k, f] of loginFails) if (f.until < now && f.last < now - 30 * 60000) loginFails.delete(k);
   for (const [k, t] of reminded) if (t < now - 10 * 60000) reminded.delete(k);
   for (const [k, t] of signTokens) if (t.exp < now) signTokens.delete(k);
+  for (const [k, t] of recentDownloads) if (t < now - RECENT_DOWNLOAD_MS) recentDownloads.delete(k);
 }, 5 * 60000).unref();
 // Verificată când utilizatorul nu există, ca timpul de răspuns să nu trădeze ce conturi sunt reale.
 const DUMMY_HASH = hashPassword(crypto.randomBytes(16).toString('hex'));
@@ -202,8 +206,8 @@ function verifyAudit() {
       legacy++;
       continue;
     }
-    if (auditHash(r.prev_hash, r) !== r.hash) return { ok: false, checked, legacy, brokenAt: r.id, reason: 'înregistrare modificată' };
-    if (prev !== null && r.prev_hash !== prev) return { ok: false, checked, legacy, brokenAt: r.id, reason: 'înregistrare lipsă înaintea acesteia' };
+    if (auditHash(r.prev_hash, r) !== r.hash) return { ok: false, checked, legacy, brokenAt: r.id, reason: tr('înregistrare modificată') };
+    if (prev !== null && r.prev_hash !== prev) return { ok: false, checked, legacy, brokenAt: r.id, reason: tr('înregistrare lipsă înaintea acesteia') };
     prev = r.hash;
     checked++;
   }
@@ -215,7 +219,7 @@ async function requireUser(req, reply) {
   const user = sid
     ? db
         .prepare(
-          `SELECT u.id, u.username, u.full_name, u.position, u.email, u.unit_id, u.role, u.must_change, u.created_at, s.expires_at
+          `SELECT u.id, u.username, u.full_name, u.position, u.email, u.unit_id, u.role, u.must_change, u.created_at, u.lang, s.expires_at
            FROM sessions s JOIN users u ON u.id = s.user_id
            WHERE s.token_hash = ? AND s.expires_at > ? AND u.active = 1`
         )
@@ -228,6 +232,8 @@ async function requireUser(req, reply) {
     db.prepare('UPDATE sessions SET expires_at = ? WHERE token_hash = ?').run(Date.now() + SESSION_MS, sha(sid));
     setSessionCookie(req, reply, sid);
   }
+  // fără o limbă cerută de pagină (ex. o descărcare), mesajele sunt în limba contului
+  if (!isLang(req.headers['x-lang']) && isLang(user.lang)) req.i18n.lang = user.lang;
   if (user.must_change && !req.routeOptions.config.allowMustChange) throw fail(403, 'Schimbați mai întâi parola.');
   req.user = me;
   if (me.role === 'admin') rememberOrigin(req);
@@ -415,7 +421,7 @@ async function readUploads(req) {
         const name = fileName(part.filename) || 'fisier';
         if (BLOCKED_EXT.has(path.extname(name).toLowerCase())) {
           part.file.resume();
-          throw fail(400, `Fișierele de tip ${path.extname(name).toLowerCase()} (programe și scripturi) nu se pot încărca.`);
+          throw fail(400, tr`Fișierele de tip ${path.extname(name).toLowerCase()} (programe și scripturi) nu se pot încărca.`);
         }
         const stored = crypto.randomBytes(16).toString('hex');
         saved.push({ stored, name, size: 0 });
@@ -547,8 +553,8 @@ function saveChains(docId, signers, keys) {
     const want = wanted.get(file.id) || [];
     const current = sel.all(file.id);
     if (want.some((x) => !current.some((c) => c.user_id === x))) {
-      if (!isPdf(file.name)) throw fail(400, `Se semnează doar fișierele PDF; „${file.name}” nu este PDF.`);
-      if (!contentMatches(path.join(UPLOAD_DIR, file.stored), 'application/pdf')) throw fail(400, `„${file.name}” nu este un fișier PDF valid.`);
+      if (!isPdf(file.name)) throw fail(400, tr`Se semnează doar fișierele PDF; „${file.name}” nu este PDF.`);
+      if (!contentMatches(path.join(UPLOAD_DIR, file.stored), 'application/pdf')) throw fail(400, tr`„${file.name}” nu este un fișier PDF valid.`);
     }
     const signed = current.filter((c) => c.signed_at).map((c) => c.user_id);
     const order = [...signed.filter((x) => !want.includes(x)), ...want];
@@ -565,7 +571,7 @@ async function notifySigners(req, docId, turns, opts) {
   if (!turns.length) return null;
   const doc = db.prepare('SELECT id, title, number, doc_date, sign_until FROM documents WHERE id = ?').get(docId);
   if (!doc) return null;
-  const q = db.prepare('SELECT full_name, email FROM users WHERE id = ? AND active = 1');
+  const q = db.prepare('SELECT full_name, email, lang FROM users WHERE id = ? AND active = 1');
   const fileName = db.prepare('SELECT name FROM document_files WHERE id = ?');
   const byActor = new Map();
   for (const t of turns) {
@@ -611,7 +617,7 @@ function chainSummary(docId) {
     .all(docId);
   const by = new Map();
   for (const r of rows) by.set(r.name, [...(by.get(r.name) || []), r.full_name]);
-  return by.size ? '; semnare: ' + [...by].map(([n, p]) => `${n} (${p.join(', ')})`).join(', ') : '';
+  return by.size ? trd('; semnare: ') + [...by].map(([n, p]) => `${n} (${p.join(', ')})`).join(', ') : '';
 }
 // fișierele de pe disc ale unui fișier original: el, versiunile anterioare, versiunile semnate și contribuțiile
 function storedOf(fileId) {
@@ -638,7 +644,7 @@ async function updateDocument(req, id, doc, saved) {
         const f = q.get(fid, id);
         if (!f) continue;
         if (db.prepare('SELECT 1 FROM document_signers WHERE file_id = ? AND signed_at IS NOT NULL').get(fid)) {
-          throw fail(400, `„${f.name}” a fost deja semnat și nu mai poate fi eliminat.`);
+          throw fail(400, tr`„${f.name}” a fost deja semnat și nu mai poate fi eliminat.`);
         }
         removed.push(...storedOf(fid));
         db.prepare('DELETE FROM document_files WHERE id = ?').run(fid);
@@ -790,10 +796,21 @@ function contentMatches(file, type) {
 }
 const disposition = (kind, name) => `${kind}; filename="${name.replace(/[^\x20-\x7e]|["\\]/g, '_')}"; filename*=UTF-8''${encodeURIComponent(name)}`;
 
+// Descărcările recente (utilizator + fișier): cererile parțiale ale aceleiași descărcări se consemnează o singură dată,
+// dar una care ocolește primul octet (Range: bytes=1-) nu poate scăpa de jurnal.
+const RECENT_DOWNLOAD_MS = 10 * 60000;
+const recentDownloads = new Map(); // „utilizator|fișier” -> momentul ultimei cereri
+function firstOfDownload(req, file) {
+  const key = req.user.id + '|' + file;
+  const seen = recentDownloads.get(key) || 0;
+  recentDownloads.set(key, Date.now());
+  return Date.now() - seen > RECENT_DOWNLOAD_MS;
+}
+
 /**
  * Trimite un fișier încărcat. Acceptă cereri parțiale (Range): vizualizatorul PDF al browserului cere fișierele
  * mari pe bucăți, așa că prima pagină apare fără să aștepte tot fișierul. Întoarce `true` pentru cererea care
- * începe fișierul (cea care merită consemnată în jurnal), `false` pentru bucățile următoare.
+ * merită consemnată în jurnal (începutul fișierului sau prima bucată cerută), `false` pentru bucățile următoare.
  */
 function sendStored(req, reply, file, name, { inline = false } = {}) {
   const size = fs.statSync(file).size;
@@ -803,6 +820,7 @@ function sendStored(req, reply, file, name, { inline = false } = {}) {
   reply.header('Accept-Ranges', 'bytes');
   const m = /^bytes=(\d*)-(\d*)$/.exec(String(req.headers.range || ''));
   if (!m || size === 0 || (m[1] === '' && m[2] === '')) {
+    firstOfDownload(req, file);
     reply.header('Content-Length', size);
     reply.send(fs.createReadStream(file));
     return true;
@@ -815,7 +833,8 @@ function sendStored(req, reply, file, name, { inline = false } = {}) {
   }
   reply.code(206).header('Content-Range', `bytes ${start}-${end}/${size}`).header('Content-Length', end - start + 1);
   reply.send(fs.createReadStream(file, { start, end }));
-  return start === 0;
+  const first = firstOfDownload(req, file);
+  return start === 0 || first;
 }
 const isPdf = (name) => path.extname(name).toLowerCase() === '.pdf';
 
@@ -826,6 +845,15 @@ app.register(require('@fastify/static'), { root: path.join(__dirname, '..', 'pub
 
 // Apărare suplimentară împotriva CSRF (pe lângă cookie-ul SameSite=Strict): cererile care modifică
 // date trebuie să vină de pe aceeași origine. Un alt site, chiar de pe un subdomeniu vecin, este refuzat.
+// Limba răspunsului: cea aleasă în pagină (antetul X-Lang), apoi cea a contului (requireUser), apoi cea implicită.
+// Contextul se reia după citirea corpului cererii, care rulează în afara lui.
+app.decorateRequest('i18n', null);
+app.addHook('onRequest', (req, reply, done) => {
+  req.i18n = { lang: isLang(req.headers['x-lang']) ? req.headers['x-lang'] : '' };
+  als.run(req.i18n, done);
+});
+app.addHook('preValidation', (req, reply, done) => als.run(req.i18n, done));
+
 app.addHook('onRequest', async (req) => {
   if (req.method === 'GET' || req.method === 'HEAD') return;
   const origin = req.headers.origin;
@@ -856,22 +884,28 @@ app.addHook('onSend', async (req, reply) => {
 });
 
 app.setErrorHandler((err, req, reply) => {
-  if (err.code === 'FST_REQ_FILE_TOO_LARGE') return reply.code(413).send({ error: 'Fișierul depășește limita de 50 MB.' });
-  if (err.code === 'FST_FILES_LIMIT') return reply.code(413).send({ error: 'Cel mult 10 fișiere la o încărcare.' });
-  if (err.code === 'FST_FIELDS_LIMIT' || err.code === 'FST_PARTS_LIMIT') return reply.code(413).send({ error: 'Formularul conține prea multe câmpuri.' });
-  if (err.code === 'FST_INVALID_MULTIPART_CONTENT_TYPE') return reply.code(400).send({ error: 'Formularul trebuie trimis ca multipart/form-data.' });
-  if (err.code === 'FST_ERR_CTP_BODY_TOO_LARGE') return reply.code(413).send({ error: 'Cererea este prea mare.' });
+  const t = trFor(req.i18n?.lang);
+  if (err.code === 'FST_REQ_FILE_TOO_LARGE') return reply.code(413).send({ error: t('Fișierul depășește limita de 50 MB.') });
+  if (err.code === 'FST_FILES_LIMIT') return reply.code(413).send({ error: t('Cel mult 10 fișiere la o încărcare.') });
+  if (err.code === 'FST_FIELDS_LIMIT' || err.code === 'FST_PARTS_LIMIT') return reply.code(413).send({ error: t('Formularul conține prea multe câmpuri.') });
+  if (err.code === 'FST_INVALID_MULTIPART_CONTENT_TYPE') return reply.code(400).send({ error: t('Formularul trebuie trimis ca multipart/form-data.') });
+  if (err.code === 'FST_ERR_CTP_BODY_TOO_LARGE') return reply.code(413).send({ error: t('Cererea este prea mare.') });
   const code = err.statusCode && err.statusCode >= 400 && err.statusCode < 600 ? err.statusCode : 500;
   if (code >= 500) req.log.error(err);
-  reply.code(code).send({ error: err.expose ? err.message : code >= 500 ? 'Eroare internă de server.' : 'Cerere invalidă.' });
+  reply.code(code).send({ error: err.expose ? err.message : code >= 500 ? t('Eroare internă de server.') : t('Cerere invalidă.') });
 });
-app.setNotFoundHandler((req, reply) => reply.code(404).send({ error: 'Pagina sau resursa nu există.' }));
+app.setNotFoundHandler((req, reply) => reply.code(404).send({ error: trFor(req.i18n?.lang)('Pagina sau resursa nu există.') }));
 
 // ---------- rute ----------
 app.register(async (app) => {
   // Vue este servit local (fără CDN), ca aplicația să funcționeze și într-o rețea internă.
   const vueFile = fs.readFileSync(require.resolve('vue/dist/vue.esm-browser.prod.js'));
   app.get('/vendor/vue.js', (req, reply) => reply.type('text/javascript; charset=utf-8').header('Cache-Control', 'public, max-age=86400').send(vueFile));
+
+  // Limba implicită a instalației, pentru pagina de autentificare (politica CSP interzice scripturile inline).
+  app.get('/lang.js', (req, reply) =>
+    reply.type('text/javascript; charset=utf-8').header('Cache-Control', 'no-store').send(`window.EM_DEFAULT_LANG = '${getDefaultLang()}';\n`)
+  );
 
   // --- sesiune ---
   app.post('/api/login', async (req, reply) => {
@@ -904,6 +938,14 @@ app.register(async (app) => {
   });
 
   app.get('/api/me', { preHandler: requireUser, config: { allowMustChange: true } }, async (req) => ({ ...req.user, mailEnabled: mail.enabled() }));
+
+  // limba contului: interfața pe orice calculator și e-mailurile primite ('' = limba implicită)
+  app.put('/api/me/lang', { preHandler: requireUser, config: { allowMustChange: true } }, async (req) => {
+    const lang = req.body?.lang === '' ? '' : req.body?.lang;
+    if (lang !== '' && !isLang(lang)) throw fail(400, 'Limbă necunoscută.');
+    db.prepare('UPDATE users SET lang = ? WHERE id = ?').run(lang, req.user.id);
+    return { ok: true };
+  });
 
   app.post('/api/password', { preHandler: requireUser, config: { allowMustChange: true } }, async (req) => {
     // o sesiune lăsată deschisă nu trebuie să permită ghicirea parolei la nesfârșit
@@ -954,15 +996,15 @@ app.register(async (app) => {
     const canWrite = req.body?.can_write === true ? 1 : 0;
     db.prepare("DELETE FROM api_tokens WHERE expires_at <= datetime('now')").run();
     if (db.prepare('SELECT COUNT(*) AS n FROM api_tokens WHERE user_id = ?').get(req.user.id).n >= MAX_TOKENS_PER_USER) {
-      throw fail(400, `Cel mult ${MAX_TOKENS_PER_USER} jetoane active. Revocați unul înainte.`);
+      throw fail(400, tr`Cel mult ${MAX_TOKENS_PER_USER} jetoane active. Revocați unul înainte.`);
     }
-    const token = 'ansc_' + crypto.randomBytes(32).toString('base64url');
+    const token = 'em_' + crypto.randomBytes(32).toString('base64url');
     const id = lastId(
       db
         .prepare("INSERT INTO api_tokens (user_id, name, token_hash, can_write, expires_at) VALUES (?, ?, ?, ?, datetime('now', ?))")
         .run(req.user.id, name, sha(token), canWrite, `+${days} days`)
     );
-    audit(req, 'jeton AI creat', `${name} (${canWrite ? 'citire și modificare' : 'doar citire'}, ${days} zile)`);
+    audit(req, 'jeton AI creat', trd`${name} (${canWrite ? trd('citire și modificare') : trd('doar citire')}, ${days} zile)`);
     // jetonul se arată o singură dată; în baza de date rămâne doar amprenta lui
     return { id, token, url: mcpUrl(req) };
   });
@@ -971,7 +1013,7 @@ app.register(async (app) => {
     const t = db.prepare('SELECT t.name, t.user_id, u.username FROM api_tokens t JOIN users u ON u.id = t.user_id WHERE t.id = ?').get(id);
     if (!t || (t.user_id !== req.user.id && req.user.role !== 'admin')) throw fail(404, 'Jetonul nu a fost găsit.');
     db.prepare('DELETE FROM api_tokens WHERE id = ?').run(id);
-    audit(req, 'jeton AI revocat', t.user_id === req.user.id ? t.name : `${t.name} (al lui ${t.username})`);
+    audit(req, 'jeton AI revocat', t.user_id === req.user.id ? t.name : trd`${t.name} (al lui ${t.username})`);
     return { ok: true };
   });
 
@@ -1001,7 +1043,7 @@ app.register(async (app) => {
   function absenceLabel(a) {
     const name = (id) => (db.prepare('SELECT full_name FROM users WHERE id = ?').get(id) || { full_name: '#' + id }).full_name;
     const ro = (d) => d.split('-').reverse().join('.');
-    return `${name(a.user_id)}: ${a.kind}, ${ro(a.from_date)} – ${ro(a.to_date)}${a.substitute_id ? ', înlocuit de ' + name(a.substitute_id) : ''}`;
+    return `${name(a.user_id)}: ${trd(a.kind)}, ${ro(a.from_date)} – ${ro(a.to_date)}${a.substitute_id ? trd`, înlocuit de ${name(a.substitute_id)}` : ''}`;
   }
   app.post('/api/absences', { preHandler: requireAdmin }, async (req) => {
     const b = req.body || {};
@@ -1106,6 +1148,11 @@ app.register(async (app) => {
     };
     const result = { units: [], created: [], skipped: [], dry_run: dryRun };
     const ROLLBACK = new Error('rollback');
+    // Parolele se amprentează înainte de tranzacție, în fire separate: mii de amprente calculate sincron ar bloca
+    // aplicația pentru toți utilizatorii timp de minute.
+    const passwords = dryRun ? [] : rows.map(() => tempPassword());
+    const hashes = [];
+    for (let i = 0; i < passwords.length; i += 4) hashes.push(...(await Promise.all(passwords.slice(i, i + 4).map(hashPasswordAsync))));
 
     try {
       tx(() => {
@@ -1157,17 +1204,17 @@ app.register(async (app) => {
             return;
           }
           if (db.prepare('SELECT 1 FROM users WHERE username = ?').get(u.username)) {
-            result.skipped.push({ line, name, reason: `utilizatorul „${u.username}” există deja` });
+            result.skipped.push({ line, name, reason: tr`utilizatorul „${u.username}” există deja` });
             return;
           }
           if (u.email && db.prepare('SELECT 1 FROM users WHERE lower(email) = lower(?)').get(u.email)) {
-            result.skipped.push({ line, name, reason: `adresa ${u.email} este deja folosită` });
+            result.skipped.push({ line, name, reason: tr`adresa ${u.email} este deja folosită` });
             return;
           }
           const path = Array.isArray(row.path) ? row.path.slice(0, 10) : [];
           const unitId = resolve(path);
-          const password = dryRun ? '' : tempPassword();
-          insertUser.run(u.username, u.full_name, u.position, u.email, u.phone, unitId, dryRun ? '-' : hashPassword(password));
+          const password = dryRun ? '' : passwords[i];
+          insertUser.run(u.username, u.full_name, u.position, u.email, u.phone, unitId, dryRun ? '-' : hashes[i]);
           result.created.push({ line, username: u.username, full_name: u.full_name, email: u.email, unit: path.map((p) => str(p, 200)).filter(Boolean).join(' › '), password });
         });
         if (dryRun) throw ROLLBACK;
@@ -1180,7 +1227,7 @@ app.register(async (app) => {
       audit(
         req,
         'import angajați',
-        `${result.created.length} utilizatori (${result.created.map((c) => c.username).join(', ').slice(0, 1500)}), ${result.units.length} subdiviziuni noi`
+        trd`${result.created.length} utilizatori (${result.created.map((c) => c.username).join(', ').slice(0, 1500)}), ${result.units.length} subdiviziuni noi`
       );
     }
     return result;
@@ -1203,14 +1250,14 @@ app.register(async (app) => {
         u.username, u.full_name, u.position, u.email, u.phone, u.unit_id, u.role, u.active, id
       );
       if (password) db.prepare('UPDATE users SET pass_hash = ?, must_change = 1 WHERE id = ?').run(hashPassword(password), id);
-      // parolă resetată sau cont dezactivat: sesiunile vechi nu mai sunt valabile
-      if ((password && id !== req.user.id) || !u.active) {
-        db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
+      // parolă resetată sau cont dezactivat: sesiunile vechi nu mai sunt valabile (la propriul cont rămâne doar cea curentă)
+      if (password || !u.active) {
+        db.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?').run(id, id === req.user.id ? sha(req.cookies.sid) : '');
         db.prepare('DELETE FROM api_tokens WHERE user_id = ?').run(id);
         dropSignTokens(id);
       }
     });
-    audit(req, 'utilizator modificat', `${u.username} (${u.role}${u.active ? '' : ', dezactivat'}${password ? ', parolă resetată' : ''})`);
+    audit(req, 'utilizator modificat', `${u.username} (${u.role}${u.active ? '' : trd(', dezactivat')}${password ? trd(', parolă resetată') : ''})`);
     return { ok: true, blockedDocs: docCount(turns) };
   });
   app.delete('/api/users/:id', { preHandler: requireAdmin }, async (req) => {
@@ -1374,7 +1421,7 @@ app.register(async (app) => {
     };
     let total = 0;
     for (const d of docs) {
-      const folder = unique(zip.safeName(`${d.doc_date || 'fara data'} ${d.number ? d.number + ' ' : ''}${d.title}`, 100));
+      const folder = unique(zip.safeName(`${d.doc_date || tr('fara data')} ${d.number ? d.number + ' ' : ''}${d.title}`, 100));
       for (const f of db.prepare('SELECT name, stored FROM document_files WHERE document_id = ? ORDER BY id').all(d.id)) {
         const file = path.join(UPLOAD_DIR, f.stored);
         let size;
@@ -1390,8 +1437,8 @@ app.register(async (app) => {
     if (!entries.length) throw fail(404, 'Documentele alese nu au fișiere.');
     if (entries.length > zip.MAX_ENTRIES || total > zip.MAX_TOTAL) throw fail(400, 'Arhiva ar fi prea mare. Alegeți mai puține documente.');
     for (const d of docs) markSeen(req.user.id, d.id);
-    audit(req, 'arhivă descărcată', `${docs.length} documente: ${docs.map((d) => '#' + d.id).join(', ')}`);
-    reply.type('application/zip').header('Content-Disposition', `attachment; filename="documente-${localToday()}.zip"`);
+    audit(req, 'arhivă descărcată', trd`${docs.length} documente: ${docs.map((d) => '#' + d.id).join(', ')}`);
+    reply.type('application/zip').header('Content-Disposition', `attachment; filename="${tr('documente')}-${localToday()}.zip"`);
     return reply.send(Readable.from(zip.zipStream(entries)));
   });
 
@@ -1422,7 +1469,7 @@ app.register(async (app) => {
      FROM document_files f JOIN documents d ON d.id = f.document_id WHERE f.id = ? AND f.source_id IS NULL AND f.signed_by_name IS NULL`
   );
   const behalfOf = (turn, user) =>
-    turn === user.id ? '' : ` în locul: ${(db.prepare('SELECT full_name FROM users WHERE id = ?').get(turn) || {}).full_name || '#' + turn}`;
+    turn === user.id ? '' : trd` în locul: ${(db.prepare('SELECT full_name FROM users WHERE id = ?').get(turn) || {}).full_name || '#' + turn}`;
 
   // Semnatarul aflat la rând (sau înlocuitorul lui) încarcă PDF-ul semnat digital; acesta devine versiunea pe care
   // o semnează următorul din lanțul fișierului. Celelalte fișiere ale documentului nu sunt atinse.
@@ -1448,9 +1495,9 @@ app.register(async (app) => {
         if (!isPdf(up.name) || !contentMatches(file, 'application/pdf')) throw fail(400, 'Versiunea semnată trebuie să fie tot un fișier PDF.');
         const buf = await fs.promises.readFile(file);
         const sigs = pdfsig.verifyPdf(buf, DATA_DIR);
-        if (!sigs.length) throw fail(400, `„${up.name}” nu conține nicio semnătură electronică.`);
+        if (!sigs.length) throw fail(400, tr`„${up.name}” nu conține nicio semnătură electronică.`);
         const bad = sigs.find((x) => x.status === 'invalid');
-        if (bad) throw fail(400, `„${up.name}” conține o semnătură nevalidă: ${bad.problems[0]}`);
+        if (bad) throw fail(400, tr`„${up.name}” conține o semnătură nevalidă: ${bad.problems[0]}`);
         // Versiunea nouă trebuie să pornească de la cea curentă: toate semnăturile de până acum rămân neatinse și se
         // adaugă cel puțin una. Altfel semnatarul aflat la rând ar putea înlocui conținutul cu alt PDF (semnat de el
         // însuși) sau ar putea retrimite versiunea anterioară, ușor modificată, fără să o semneze.
@@ -1458,14 +1505,14 @@ app.register(async (app) => {
         const before = pdfsig.signatureIds(await fs.promises.readFile(path.join(UPLOAD_DIR, current)).catch(() => Buffer.alloc(0)));
         const after = new Set(pdfsig.signatureIds(buf));
         if (before.some((x) => !after.has(x))) {
-          throw fail(400, `„${up.name}” nu păstrează semnăturile anterioare ale fișierului. Semnați versiunea curentă, descărcată din aplicație.`);
+          throw fail(400, tr`„${up.name}” nu păstrează semnăturile anterioare ale fișierului. Semnați versiunea curentă, descărcată din aplicație.`);
         }
-        if (after.size <= before.length) throw fail(400, `„${up.name}” nu conține o semnătură nouă față de versiunea curentă.`);
+        if (after.size <= before.length) throw fail(400, tr`„${up.name}” nu conține o semnătură nouă față de versiunea curentă.`);
       }
       // un fișier identic cu originalul sau cu versiunea semnată = descărcat și încărcat înapoi fără a fi semnat
       const hash = await fileHash(up.stored);
       for (const x of db.prepare('SELECT stored FROM document_files WHERE id = ? OR source_id = ?').all(fileId, fileId)) {
-        if ((await fileHash(x.stored).catch(() => '')) === hash) throw fail(400, `„${up.name}” este identic cu versiunea existentă. Încărcați versiunea semnată de dvs.`);
+        if ((await fileHash(x.stored).catch(() => '')) === hash) throw fail(400, tr`„${up.name}” este identic cu versiunea existentă. Încărcați versiunea semnată de dvs.`);
       }
       let replaced = [];
       tx(() => {
@@ -1524,9 +1571,9 @@ app.register(async (app) => {
     audit(
       req,
       'semnare refuzată',
-      `#${f.document_id} ${f.title}: ${f.name}${behalfOf(turn, req.user)}; semnături anulate: ${canceled.length ? canceled.join(', ') : 'niciuna'}; motiv: ${reason}`
+      `#${f.document_id} ${f.title}: ${f.name}${behalfOf(turn, req.user)}${trd`; semnături anulate: ${canceled.length ? canceled.join(', ') : trd('niciuna')}; motiv: ${reason}`}`
     );
-    const author = f.created_by && db.prepare('SELECT full_name, email FROM users WHERE id = ? AND active = 1').get(f.created_by);
+    const author = f.created_by && db.prepare('SELECT full_name, email, lang FROM users WHERE id = ? AND active = 1').get(f.created_by);
     const m = author && author.full_name ? await mail.sendRefusal(f, author, { name: req.user.full_name, reason, canceled, file: f.name }, seenOrigin) : null;
     return { ok: true, canceled: canceled.length, mail: m };
   });
@@ -1566,7 +1613,7 @@ app.register(async (app) => {
       throw e;
     }
     removeStored(removed);
-    audit(req, 'fișier repus în circulație', `#${f.document_id} ${f.title}: ${f.name}${up ? ' → versiune nouă ' + up.name : ' (fără modificări)'}`);
+    audit(req, 'fișier repus în circulație', `#${f.document_id} ${f.title}: ${f.name}${up ? trd` → versiune nouă ${up.name}` : trd(' (fără modificări)')}`);
     return { ok: true, mail: await notifySigners(req, f.document_id, [turnOf(fileId)]) };
   });
   app.post('/api/documents/:id/remind', { preHandler: requireEditor }, async (req) => {
@@ -1607,7 +1654,7 @@ app.register(async (app) => {
     try {
       if (saved.length > 1) throw fail(400, 'Încărcați o singură versiune.');
       const comment = text(data && data.comment, 2000);
-      if (comment.length > MAX_COMMENT) throw fail(400, `Comentariul poate avea cel mult ${MAX_COMMENT} de caractere.`);
+      if (comment.length > MAX_COMMENT) throw fail(400, tr`Comentariul poate avea cel mult ${MAX_COMMENT} de caractere.`);
       const up = saved[0];
       if (up && informKind(up.name) !== kind) {
         throw fail(400, kind === 'word' ? 'Versiunea trebuie să fie tot un document Word (.docx, .doc, .odt, .rtf).' : 'Versiunea trebuie să fie tot un tabel Excel (.xlsx, .xls, .ods, .csv).');
@@ -1615,7 +1662,7 @@ app.register(async (app) => {
       if (!up && !comment) throw fail(400, 'Încărcați versiunea dvs. sau scrieți un comentariu.');
       // oricine vede documentul poate contribui: o limită pe persoană și fișier împiedică umplerea discului
       if (db.prepare('SELECT COUNT(*) AS n FROM file_contributions WHERE file_id = ? AND user_id = ?').get(fileId, req.user.id).n >= MAX_CONTRIBUTIONS) {
-        throw fail(400, `Cel mult ${MAX_CONTRIBUTIONS} contribuții de persoană la un fișier. Ștergeți una dintre cele anterioare.`);
+        throw fail(400, tr`Cel mult ${MAX_CONTRIBUTIONS} contribuții de persoană la un fișier. Ștergeți una dintre cele anterioare.`);
       }
       const id = lastId(
         db
@@ -1623,7 +1670,7 @@ app.register(async (app) => {
           .run(f.document_id, fileId, req.user.id, req.user.full_name, up ? up.name : null, up ? up.stored : null, up ? up.size : null, comment)
       );
       markSeen(req.user.id, f.document_id);
-      audit(req, 'informare: contribuție adăugată', `#${f.document_id} ${f.title}: ${f.name}${up ? '; versiune ' + up.name : ''}${comment ? '; comentariu: ' + comment : ''}`);
+      audit(req, 'informare: contribuție adăugată', `#${f.document_id} ${f.title}: ${f.name}${up ? trd`; versiune ${up.name}` : ''}${comment ? trd`; comentariu: ${comment}` : ''}`);
       return { id };
     } catch (e) {
       removeStored(saved.map((x) => x.stored));
@@ -1643,7 +1690,7 @@ app.register(async (app) => {
     if (!allowed) throw fail(404, 'Contribuția nu a fost găsită sau nu o puteți șterge.');
     db.prepare('DELETE FROM file_contributions WHERE id = ?').run(c.id);
     if (c.stored) removeStored([c.stored]);
-    audit(req, 'informare: contribuție ștearsă', `#${c.document_id} ${c.title}: ${c.file}; de la ${c.user_name}${c.name ? '; versiune ' + c.name : ''}`);
+    audit(req, 'informare: contribuție ștearsă', `#${c.document_id} ${c.title}: ${c.file}${trd`; de la ${c.user_name}`}${c.name ? trd`; versiune ${c.name}` : ''}`);
     return { ok: true };
   });
   app.get('/api/contributions/:id', { preHandler: requireUser }, async (req, reply) => {
@@ -1653,7 +1700,7 @@ app.register(async (app) => {
     const ext = path.extname(c.name);
     if (sendStored(req, reply, file, `${path.basename(c.name, ext)} (${c.user_name})${ext}`)) {
       markSeen(req.user.id, c.document_id);
-      audit(req, 'informare: versiune descărcată', `#${c.document_id} ${c.name} (de la ${c.user_name})`);
+      audit(req, 'informare: versiune descărcată', trd`#${c.document_id} ${c.name} (de la ${c.user_name})`);
     }
     return reply;
   });
@@ -1661,7 +1708,7 @@ app.register(async (app) => {
   // --- setări (admin): păstrate în baza de date, deci rămân la actualizarea aplicației ---
   const publicSettings = () => {
     const { smtp_pass, ...s } = mail.getSettings();
-    return { ...s, has_password: !!smtp_pass, mcp_enabled: mcpEnabled() };
+    return { ...s, has_password: !!smtp_pass, mcp_enabled: mcpEnabled(), default_lang: getDefaultLang() };
   };
   app.get('/api/admin/settings', { preHandler: requireAdmin }, async () => publicSettings());
   app.put('/api/admin/settings', { preHandler: requireAdmin }, async (req) => {
@@ -1687,11 +1734,15 @@ app.register(async (app) => {
       if (typeof b.mcp_enabled === 'boolean') {
         db.prepare("INSERT INTO settings (key, value) VALUES ('mcp_enabled', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(b.mcp_enabled ? '1' : '0');
       }
+      if (isLang(b.default_lang)) {
+        db.prepare("INSERT INTO settings (key, value) VALUES ('default_lang', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(b.default_lang);
+      }
     });
+    if (isLang(b.default_lang)) setDefaultLang(b.default_lang);
     audit(
       req,
       'setări modificate',
-      `SMTP ${values.smtp_host || 'dezactivat'}; asistenți AI ${mcpEnabled() ? 'permiși' : 'opriți'}${mcpEnabled() !== mcpBefore ? ' (schimbat)' : ''}`
+      trd`SMTP ${values.smtp_host || trd('dezactivat')}; asistenți AI ${mcpEnabled() ? trd('permiși') : trd('opriți')}${mcpEnabled() !== mcpBefore ? trd(' (schimbat)') : ''}`
     );
     return publicSettings();
   });
@@ -1702,7 +1753,7 @@ app.register(async (app) => {
     try {
       await mail.sendTest(to);
     } catch (e) {
-      throw fail(400, 'E-mailul nu a putut fi trimis: ' + e.message);
+      throw fail(400, tr`E-mailul nu a putut fi trimis: ${e.message}`);
     }
     return { ok: true };
   });
@@ -1722,7 +1773,7 @@ app.register(async (app) => {
     if (until >= localToday()) throw fail(400, 'Se pot șterge doar înregistrările din zilele anterioare celei de azi.');
     // ora din jurnal este UTC: ziua de azi după UTC rămâne și ea (o protejează și baza de date, vezi db.js)
     const r = db.prepare("DELETE FROM audit_log WHERE at < min(date(?, '+1 day'), date('now'))").run(until);
-    audit(req, 'jurnal curățat', `${r.changes} înregistrări până la ${until.split('-').reverse().join('.')} inclusiv`);
+    audit(req, 'jurnal curățat', trd`${r.changes} înregistrări până la ${until.split('-').reverse().join('.')} inclusiv`);
     return { deleted: Number(r.changes) };
   });
 
@@ -1730,7 +1781,7 @@ app.register(async (app) => {
   app.get('/api/admin/export', { preHandler: requireAdmin }, async (req, reply) => {
     const stamp = new Date().toISOString().slice(0, 16).replace(/[T:]/g, '-');
     audit(req, 'export complet');
-    reply.type('application/octet-stream').header('Content-Disposition', `attachment; filename="ansc-backup-${stamp}.anscbackup"`);
+    reply.type('application/octet-stream').header('Content-Disposition', `attachment; filename="emanagement-backup-${stamp}.embackup"`);
     return reply.send(backup.createExportStream());
   });
   // Corpul cererii este chiar arhiva, citită ca flux (poate avea mulți GB).
@@ -1745,12 +1796,16 @@ app.register(async (app) => {
     importing = true;
     try {
       const r = await backup.importArchive(req.body);
-      audit(req, 'import complet', `${r.documents} documente, ${r.users} utilizatori, backup din ${r.created_at}`);
+      // id-urile din memorie aparțineau datelor vechi
+      signTokens.clear();
+      reminded.clear();
+      recentDownloads.clear();
+      audit(req, 'import complet', trd`${r.documents} documente, ${r.users} utilizatori, backup din ${r.created_at}`);
       return r;
     } catch (e) {
       req.log.warn(e);
       audit(req, 'import eșuat', e.message);
-      throw fail(400, e.expose ? e.message : 'Arhiva este deteriorată sau nu este un backup e-Management ANSC. Nimic nu a fost modificat.');
+      throw fail(400, e.expose ? e.message : 'Arhiva este deteriorată sau nu este un backup e-Management. Nimic nu a fost modificat.');
     } finally {
       importing = false;
     }
@@ -1789,8 +1844,8 @@ app.register(async (app) => {
     const file = f && path.join(UPLOAD_DIR, v.stored);
     if (!f || !fs.existsSync(file)) throw fail(404, 'Versiunea nu a fost găsită.');
     const ext = path.extname(f.name);
-    const name = `${path.basename(f.name, ext)} (versiunea ${v.version})${ext}`;
-    if (sendStored(req, reply, file, name)) audit(req, 'versiune veche descărcată', `#${f.document_id} ${f.name} (versiunea ${v.version})`);
+    const name = `${path.basename(f.name, ext)} (${tr`versiunea ${v.version}`})${ext}`;
+    if (sendStored(req, reply, file, name)) audit(req, 'versiune veche descărcată', `#${f.document_id} ${f.name} (${trd`versiunea ${v.version}`})`);
     return reply;
   });
 
@@ -1846,11 +1901,11 @@ function cleanupLeftovers() {
         .map((r) => r.stored)
     );
     const orphans = fs.readdirSync(UPLOAD_DIR).filter((n) => !known.has(n)).length;
-    if (orphans) console.warn(`Atenție: ${orphans} fișiere din ${UPLOAD_DIR} nu aparțin niciunui document.`);
+    if (orphans) console.warn(trd`Atenție: ${orphans} fișiere din ${UPLOAD_DIR} nu aparțin niciunui document.`);
     const missing = [...known].filter((n) => !fs.existsSync(path.join(UPLOAD_DIR, n))).length;
-    if (missing) console.warn(`Atenție: ${missing} fișiere ale documentelor lipsesc din ${UPLOAD_DIR}.`);
+    if (missing) console.warn(trd`Atenție: ${missing} fișiere ale documentelor lipsesc din ${UPLOAD_DIR}.`);
   } catch (e) {
-    console.error('Verificarea folderului de date a eșuat:', e.message);
+    console.error(trd('Verificarea folderului de date a eșuat:'), e.message);
   }
 }
 cleanupLeftovers();
@@ -1859,9 +1914,9 @@ cleanupLeftovers();
 function pruneOldAudit() {
   try {
     const r = db.prepare("DELETE FROM audit_log WHERE at < datetime('now', ?)").run(`-${AUDIT_RETENTION_DAYS} days`);
-    if (r.changes) auditInsert.run('sistem', '', 'jurnal curățat automat', `${r.changes} înregistrări mai vechi de ${AUDIT_RETENTION_DAYS} de zile`);
+    if (r.changes) auditInsert.run('sistem', '', 'jurnal curățat automat', trd`${r.changes} înregistrări mai vechi de ${AUDIT_RETENTION_DAYS} de zile`);
   } catch (e) {
-    console.error('Curățarea jurnalului a eșuat:', e.message);
+    console.error(trd('Curățarea jurnalului a eșuat:'), e.message);
   }
 }
 pruneOldAudit();
@@ -1890,10 +1945,10 @@ function remindDeadlines() {
         .then((r) => {
           if (r && r.sent.length) auditInsert.run('sistem', '', 'reamintire de semnare', `#${d.id} ${d.title}: ${r.sent.join(', ')}`);
         })
-        .catch((e) => console.error('Reamintirea de semnare a eșuat:', e.message));
+        .catch((e) => console.error(trd('Reamintirea de semnare a eșuat:'), e.message));
     }
   } catch (e) {
-    console.error('Verificarea termenelor de semnare a eșuat:', e.message);
+    console.error(trd('Verificarea termenelor de semnare a eșuat:'), e.message);
   }
 }
 setTimeout(remindDeadlines, 60000).unref();
@@ -1906,7 +1961,7 @@ let stopping = false;
 function shutdown(signal) {
   if (stopping) return;
   stopping = true;
-  console.log(`Oprire (${signal})…`);
+  console.log(trd`Oprire (${signal})…`);
   setTimeout(() => process.exit(1), 10000).unref();
   app.close().finally(() => {
     try {
@@ -1919,9 +1974,9 @@ process.once('SIGINT', () => shutdown('SIGINT'));
 process.once('SIGTERM', () => shutdown('SIGTERM'));
 
 app.listen({ port: PORT, host: HOST }).then(
-  () => console.log(`e-Management ANSC rulează pe http://localhost:${PORT}`),
+  () => console.log(trd`e-Management rulează pe http://localhost:${PORT}`),
   (err) => {
-    console.error(err.code === 'EADDRINUSE' ? `Portul ${PORT} este deja folosit de alt program. Setați altul prin variabila PORT.` : err);
+    console.error(err.code === 'EADDRINUSE' ? trd`Portul ${PORT} este deja folosit de alt program. Setați altul prin variabila PORT.` : err);
     process.exit(1);
   }
 );

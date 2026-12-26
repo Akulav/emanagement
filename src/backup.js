@@ -2,7 +2,7 @@
 // Export / import complet: toată baza de date + toate fișierele într-o singură arhivă comprimată Brotli.
 //
 // Formatul (după decomprimare):
-//   ANSC-BACKUP 1\n
+//   EMANAGEMENT-BACKUP 1\n
 //   {"name":"db.json","size":N}\n <N octeți> {"sha256":"…"}\n
 //   {"name":"files/<nume stocat>","size":N}\n <N octeți> {"sha256":"…"}\n   (pentru fiecare fișier)
 //   {"end":true,"count":K}\n
@@ -16,8 +16,11 @@ const { Readable } = require('node:stream');
 const { pipeline, finished } = require('node:stream/promises');
 const { once } = require('node:events');
 const { db, tx, migrateSigning, UPLOAD_DIR, DATA_DIR } = require('./db');
+const { tr } = require('./i18n');
 
-const MAGIC = 'ANSC-BACKUP 1';
+const MAGIC = 'EMANAGEMENT-BACKUP 1';
+// Backupurile făcute până la versiunea 2.0.7 au alt prefix, dar același format: se importă la fel.
+const MAGIC_RE = /^[A-Z]+-BACKUP 1$/;
 const STORED = /^[0-9a-f]{32}$/;
 // Ordinea contează doar la ștergere (copiii înaintea părinților); sesiunile nu se exportă.
 // file_versions = versiunile anterioare ale fișierelor modificate în editor, absences = absențele angajaților,
@@ -28,7 +31,7 @@ const TABLES = [
   'document_files', 'file_versions', 'file_contributions', 'document_tags', 'document_units', 'document_users', 'document_seen', 'document_signers',
   'document_favorites',
 ];
-const bad = (message) => Object.assign(new Error(message), { expose: true });
+const bad = (message) => Object.assign(new Error(tr(message)), { expose: true });
 const line = (obj) => Buffer.from(JSON.stringify(obj) + '\n');
 const sha = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
 
@@ -57,7 +60,7 @@ async function* archive() {
       read += chunk.length;
       yield chunk;
     }
-    if (read !== size) throw new Error('Fișier modificat în timpul exportului: ' + s);
+    if (read !== size) throw new Error(tr`Fișier modificat în timpul exportului: ${s}`);
     yield line({ sha256: hash.digest('hex') });
     count++;
   }
@@ -112,13 +115,13 @@ async function parseArchive(src, stage) {
   const handle = async (text) => {
     if (ended) throw bad('Date după sfârșitul arhivei.');
     if (!sawMagic) {
-      if (text !== MAGIC) throw bad('Fișierul nu este un backup e-Management ANSC.');
+      if (!MAGIC_RE.test(text)) throw bad('Fișierul nu este un backup e-Management.');
       sawMagic = true;
       return;
     }
     const obj = JSON.parse(text);
     if (awaitingHash) {
-      if (obj.sha256 !== awaitingHash.hash.digest('hex')) throw bad('Sumă de control greșită pentru ' + awaitingHash.name + '. Arhiva este deteriorată.');
+      if (obj.sha256 !== awaitingHash.hash.digest('hex')) throw bad(tr`Sumă de control greșită pentru ${awaitingHash.name}. Arhiva este deteriorată.`);
       if (awaitingHash.parts) dbJson = Buffer.concat(awaitingHash.parts);
       else files.add(awaitingHash.name.slice(6));
       awaitingHash = null;
@@ -157,7 +160,7 @@ async function parseArchive(src, stage) {
         const nl = chunk.indexOf(10);
         if (nl < 0) {
           pendingLine = Buffer.concat([pendingLine, chunk]);
-          if (pendingLine.length > 65536) throw bad('Fișierul nu este un backup e-Management ANSC.');
+          if (pendingLine.length > 65536) throw bad('Fișierul nu este un backup e-Management.');
           break;
         }
         const text = Buffer.concat([pendingLine, chunk.subarray(0, nl)]).toString();
@@ -191,12 +194,13 @@ async function importArchive(input) {
       if (!STORED.test(f.stored) || (!files.has(f.stored) && !missing.has(f.stored))) throw bad('Arhiva nu conține toate fișierele documentelor.');
     }
 
+    const existing = new Set(fs.readdirSync(UPLOAD_DIR));
     // 1. Fișierele noi intră lângă cele vechi (numele sunt aleatorii, nu se suprapun cu altele).
     //    Dacă procesul se oprește aici, baza veche rămâne intactă.
     for (const s of files) fs.renameSync(path.join(stage, s), path.join(UPLOAD_DIR, s));
 
     // 2. Baza de date se înlocuiește într-o singură tranzacție: ori tot, ori nimic.
-    tx(() => {
+    const replace = () => tx(() => {
       db.exec('PRAGMA defer_foreign_keys = ON');
       db.exec('DELETE FROM sessions');
       db.exec('DELETE FROM api_tokens');
@@ -209,9 +213,18 @@ async function importArchive(input) {
         const cols = known.filter((c) => c in rows[0]);
         const ins = db.prepare(`INSERT INTO ${t} (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`);
         for (const r of rows) ins.run(...cols.map((c) => r[c] ?? null));
+        // backupurile de dinainte de 2.0 nu au coloana „informare”: ca la pornire, avizarea veche devine „spre informare”
+        if (t === 'documents' && !('informare' in rows[0])) db.exec("UPDATE documents SET informare = 1 WHERE review_until <> ''");
       }
       if (!db.prepare("SELECT 1 FROM users WHERE role = 'admin' AND active = 1").get()) throw bad('Backupul nu conține niciun administrator activ.');
     });
+    try {
+      replace();
+    } catch (e) {
+      // baza veche a rămas neatinsă: fișierele aduse acum nu aparțin nimănui
+      for (const s of files) if (!existing.has(s)) fs.rmSync(path.join(UPLOAD_DIR, s), { force: true });
+      throw e;
+    }
     // un backup de dinainte de 2.0 are lanțul de semnare pe document: devine lanțul fiecărui PDF
     migrateSigning();
 

@@ -4,6 +4,7 @@
 // fișier, ca antetul să fie complet; așa arhiva se deschide în orice program, inclusiv în Windows Explorer.
 const fs = require('node:fs');
 const zlib = require('node:zlib');
+const { trd } = require('./i18n');
 
 const MAX_ENTRIES = 65000; // limita formatului ZIP clasic (fără ZIP64)
 const MAX_TOTAL = 3.5 * 1024 ** 3; // sub 4 GB, aceeași limită
@@ -48,7 +49,7 @@ async function* zipStream(entries) {
       written += chunk.length;
       yield chunk;
     }
-    if (written !== e.size) throw new Error(`Fișierul ${e.name} s-a modificat în timpul arhivării.`);
+    if (written !== e.size) throw new Error(trd`Fișierul ${e.name} s-a modificat în timpul arhivării.`);
     const c = Buffer.alloc(46);
     c.writeUInt32LE(0x02014b50, 0);
     c.writeUInt16LE(20, 4);
@@ -76,12 +77,21 @@ async function* zipStream(entries) {
   yield end;
 }
 
+// Scurtează un nume păstrând extensia și fără a tăia un caracter compus în două.
+function shorten(name, max) {
+  const s = name.toWellFormed();
+  if (s.length <= max) return s;
+  const ext = (/\.[^. ]{1,15}$/.exec(s) || [''])[0];
+  return s.slice(0, max - ext.length).replace(/[\ud800-\udbff]$/, '').replace(/[. ]+$/, '') + ext;
+}
 // Nume sigur pentru un dosar sau un fișier din arhivă (Windows nu acceptă unele caractere).
 const safeName = (s, max = 120) =>
-  String(s)
-    .replace(/[\u0000-\u001f<>:"/\\|?*]/g, '_')
-    .replace(/[. ]+$/, '')
-    .trim()
-    .slice(0, max) || '_';
+  shorten(
+    String(s)
+      .replace(/[\u0000-\u001f<>:"/\\|?*]/g, '_')
+      .trim()
+      .replace(/[. ]+$/, ''),
+    max
+  ) || '_';
 
-module.exports = { zipStream, safeName, MAX_ENTRIES, MAX_TOTAL };
+module.exports = { zipStream, safeName, shorten, MAX_ENTRIES, MAX_TOTAL };

@@ -1,8 +1,7 @@
 {
-  "name": "e-Management ANSC",
+  "name": "e-Management",
   "short_name": "e-Management",
-  "description": "Sistem intern de management al documentelor. Made by Akulav.",
-  "lang": "ro",
+  "description": "Internal document management system / Sistem intern de management al documentelor. Made by Akulav.",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#f3f5f8",

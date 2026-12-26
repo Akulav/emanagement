@@ -16,7 +16,7 @@ permissions:
   contents: write
 
 env:
-  NAME: e-Management ANSC
+  NAME: e-Management
 
 jobs:
   checks:

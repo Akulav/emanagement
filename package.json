@@ -1,12 +1,13 @@
 {
-  "name": "ansc-emanagement",
+  "name": "emanagement",
   "version": "2.0.7",
-  "description": "Sistem intern de management al documentelor pentru ANSC",
+  "description": "Internal document management web app: registry, signing chains, notifications (Romanian and English)",
   "license": "SEE LICENSE IN LICENSE",
   "private": true,
   "main": "src/server.js",
   "scripts": {
-    "start": "node src/server.js"
+    "start": "node src/server.js",
+    "check:i18n": "node scripts/check-i18n.js"
   },
   "engines": {
     "node": ">=22.13"

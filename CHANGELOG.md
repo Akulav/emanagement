@@ -1,158 +1,183 @@
-# Jurnalul modificărilor
+# Changelog
 
-Modificările importante din e-Management ANSC. Formatul urmează [Keep a Changelog](https://keepachangelog.com/), iar versiunile [Semantic Versioning](https://semver.org/) (vezi [docs/RELEASING.md](docs/RELEASING.md)).
+Notable changes in e-Management. The format follows [Keep a Changelog](https://keepachangelog.com/) and the versions follow [Semantic Versioning](https://semver.org/) (see [docs/RELEASING.md](docs/RELEASING.md)).
 
-## [Nelansat]
+## [Unreleased]
+
+### Added
+
+- **The whole app in English and Romanian**: pages, error messages, e-mails and MCP tools. Everyone picks their language on the sign-in page or in the account menu, and e-mails follow the recipient's choice. **Settings → Default language** covers the sign-in page and the audit log; a new installation takes it from `APP_LANG`.
+- `scripts/check-i18n.js` (also in CI) fails when a text has no English translation.
+
+### Changed
+
+- The app and the repository are now simply called **e-Management** / `emanagement`. The database becomes `data/emanagement.db`: the existing file is renamed automatically at the first start, **after which an older version no longer finds it**, so make a backup before updating. New backups are `.embackup` files, new AI tokens start with `em_`, and the initial password is saved in `data/initial-admin-password.txt`. Old backups and tokens keep working.
+- The README, the documentation and this changelog are in English.
+- Importing many employees no longer blocks the server while their passwords are being prepared.
+
+### Fixed
+
+- File names longer than 200 characters keep their extension; before, a PDF with such a name could no longer be signed or opened. The same goes for long names inside the ZIP download.
+- Importing a 1.x backup keeps the “for information” flag of the documents.
+- An e-mail server that stops answering no longer keeps the saving of a document waiting indefinitely.
+- A damaged signature in a PDF gives a clear message instead of an internal error.
+
+### Security
+
+- `/api/mcp` checks the token before reading the request, so nobody without a token can make the server load requests of up to 100 MB.
+- Downloading a file while skipping its first byte (`Range`) is now recorded in the audit log.
+- When administrators reset their own password on the accounts page, their other sessions are closed as well.
+- Verifying a PDF with many forged signature ranges no longer uses hundreds of MB of memory; at most 100 signatures are examined.
+- Content added to a PDF after its last signature is reported; before, the signature showed as valid without any remark.
+- Spreadsheets with cells only in the last columns can no longer make text extraction produce huge amounts of padding.
+- A refused backup import no longer leaves files behind in `data/uploads`, and an import invalidates pending signing tokens.
+- Values starting with `=`, `+`, `-` or `@` in the exported list of temporary passwords are no longer run as formulas by Excel.
 
 ## [2.0.7] - 2026-12-21
 
-### Modificat
+### Changed
 
-- **Document nou / Modifică documentul:** fereastra are aceeași înălțime la toți pașii, aproape tot ecranul (cu o margine de 32 px sus și jos), așa că nu mai sare de la un pas la altul. Antetul cu pașii și butoanele „Înapoi” / „Înainte” stau pe loc, iar conținutul lung (de ex. multe etichete) se derulează în interior. Fiecare pas își umple înălțimea: descrierea se lungește, zona de tragere a fișierelor ocupă spațiul liber (și se micșorează când lista de fișiere crește), panourile de la etichete și semnare au aceeași înălțime, iar cele patru carduri de la verificare împart ecranul în mod egal.
+- **New document / Change document:** the window has the same height at every step, almost the whole screen (with a 32 px margin at the top and bottom), so it no longer jumps from one step to the next. The header with the steps and the “Back” / “Next” buttons stay in place, while long content (e.g. many tags) scrolls inside. Each step fills its height: the description grows, the file drop area takes the free space (and shrinks as the file list grows), the tag and signing panels have equal heights, and the four review cards share the screen evenly.
 
 ## [2.0.6] - 2026-12-21
 
-### Corectat
+### Fixed
 
-- **Document nou, pasul „Etichete și acces”:** o categorie cu foarte multe etichete nu mai lasă un gol mare sub prima coloană. O categorie lungă continuă acum în coloana următoare (titlul rămâne lângă primele etichete, nicio etichetă nu se rupe în două), așa că toate coloanele au aceeași înălțime.
+- **New document, the “Tags and access” step:** a category with very many tags no longer leaves a large gap under the first column. A long category now continues in the next column (the title stays next to the first tags, and no tag is split in two), so all columns have the same height.
 
 ## [2.0.5] - 2026-12-21
 
-### Modificat
+### Changed
 
-- **Document nou / Modifică documentul:** fereastra ocupă aproape toată lățimea ecranului (până la 2000 px, cu o margine de 32 px pe fiecare parte). La pasul „Etichete și acces”, categoriile de etichete se așază în coloane, câte încap (3 pe un ecran Full HD, 2 pe un laptop de 1366 px), fiecare categorie rămânând întreagă, iar coloana „Acces” are o lățime fixă (340–420 px), cu opțiunile, subdiviziunile și persoanele una sub alta.
+- **New document / Change document:** the window takes almost the full width of the screen (up to 2000 px, with a 32 px margin on each side). In the “Tags and access” step the tag categories are laid out in as many columns as fit (3 on a Full HD screen, 2 on a 1366 px laptop), each category staying whole, and the “Access” column has a fixed width (340–420 px), with the options, units and people one below the other.
 
 ## [2.0.4] - 2026-12-21
 
-### Modificat
+### Changed
 
-- **Document nou / Modifică documentul:** fereastra este puțin mai lată (1260 px în loc de 1080 px), iar la pasul „Etichete și acces” etichetele primesc trei cincimi din lățime, ca listele lungi de etichete să ocupe mai puține rânduri.
-- **Setări:** trei coloane egale și simetrice: e-mailul (SMTP), apoi asistenții AI și e-mailul de test, apoi exportul și importul. Panourile din fiecare rând au aceeași înălțime, iar butoanele stau la baza fiecăruia. Câmpurile SMTP nu se mai înghesuie: serverul, expeditorul și adresa aplicației au rândul lor, „Securitate” nu mai este tăiat, iar verificarea prin e-mail de test are propriul panou.
+- **New document / Change document:** the window is slightly wider (1260 px instead of 1080 px), and in the “Tags and access” step the tags get three fifths of the width, so that long tag lists take fewer rows.
+- **Settings:** three equal, symmetrical columns: e-mail (SMTP), then AI assistants and the test e-mail, then export and import. The panels in each row have the same height, with their buttons at the bottom. The SMTP fields are no longer cramped: the server, the sender and the app address have their own row, “Security” is no longer cut off, and the e-mail test has its own panel.
 
-### Securitate
+### Security
 
-- Dependența indirectă `minimatch` (prin `@fastify/static` → `glob`) actualizată la 11.0.20, pentru avertismentele GHSA-cf2h-pxjq-68xw, GHSA-c859-jr93-m5j4 și GHSA-hqmv-qgp3-jx75.
+- The indirect dependency `minimatch` (through `@fastify/static` → `glob`) updated to 11.0.20, for the advisories GHSA-cf2h-pxjq-68xw, GHSA-c859-jr93-m5j4 and GHSA-hqmv-qgp3-jx75.
 
 ## [2.0.3] - 2026-12-21
 
-Doar documentație și publicarea versiunilor: aplicația nu se schimbă.
+Documentation and release process only: the app does not change.
 
-### Adăugat
+### Added
 
-- [docs/API.md](docs/API.md): toate rutele `/api/*` și uneltele MCP, ce face fiecare, cum și de ce, cu rolurile cerute.
+- [docs/API.md](docs/API.md): all `/api/*` routes and MCP tools, what each one does, how and why, with the required roles.
 
-### Modificat
+### Changed
 
-- Versiunile urmează convenția comună tuturor aplicațiilor web Akulav ([docs/RELEASING.md](docs/RELEASING.md)): un tag `vX.Y.Z` rulează din nou verificările, compară tagul cu `package.json`, ia notele din acest fișier și publică arhivele cu codul sursă (.zip, .tar.gz) împreună cu `ecancelarie-X.Y.Z-SHA256SUMS.txt`.
-- CI (`ci.yml`) are aceleași două joburi ca peste tot: **Version** (`package.json` și acest fișier au aceeași versiune) și **Checks** (`npm ci`, sintaxa, pornirea serverului, `/api/me` cere autentificare).
-- README în formatul comun (insigne, link de descărcare, lista documentației).
+- Versions follow the convention shared by all Akulav web apps ([docs/RELEASING.md](docs/RELEASING.md)): a `vX.Y.Z` tag runs the checks again, compares the tag with `package.json`, takes the notes from this file and publishes the source archives (.zip, .tar.gz) together with a file of SHA-256 checksums.
+- CI (`ci.yml`) has the same two jobs as everywhere else: **Version** (`package.json` and this file have the same version) and **Checks** (`npm ci`, syntax, starting the server, `/api/me` requires a sign-in).
+- The README uses the common format (badges, download link, list of documents).
 
 ## [2.0.2] - 2026-12-14
 
-### Adăugat
-- **Versiuni pe GitHub.** O etichetă `vX.Y.Z` publică automat versiunea, cu notele din acest jurnal și codul sursă
-  (`ecancelarie-vX.Y.Z.tar.gz`). README-ul are acum legătura „Descărcați ultima versiune” și insignele de versiune,
-  descărcări și build (cu numele nou al depozitului, `ecancelarie`).
+### Added
+- **Versions on GitHub.** A `vX.Y.Z` tag publishes the version automatically, with the notes from this changelog and the
+  source code. The README now has a “Download the latest version” link and version, download and build badges.
 
 ## [2.0.1] - 2026-12-07
 
-### Corectat
-- Numele lungi de fișiere nu mai lățesc fereastra documentului sau cardul: se taie cu „…”, iar numele întreg apare
-  la trecerea cu mausul (pasul „Semnare și informare”, fișierele, semnarea, informarea, verificarea).
+### Fixed
+- Long file names no longer stretch the document window or card: they are cut with “…”, and the full name appears on
+  hover (the “Signing and information” step, files, signing, information, review).
 
 ## [2.0.0] - 2026-12-07
 
-### Adăugat
-- **Semnarea pe fiecare PDF.** Se semnează doar fișierele PDF. La încărcare, pentru fiecare PDF se bifează „Spre
-  semnare” și se aleg semnatarii și ordinea lor; PDF-urile au lanțuri separate, care merg în paralel, iar aceeași
-  persoană poate semna mai multe PDF-uri ale aceluiași document (le semnează pe fiecare). Fiecare PDF își are
-  versiunea semnată, starea și butoanele de semnare în cardul documentului.
-- **Spre informare** (înlocuiește avizarea): la fișierele Word / Excel, oricine vede documentul își încarcă propria
-  versiune și / sau un comentariu de cel mult 256 de caractere, până la un termen opțional. Toate contribuțiile sunt
-  vizibile în document; autorul le poate șterge, fiecare și-o poate șterge pe a sa cât timp informarea este deschisă.
+### Added
+- **Signing per PDF.** Only PDF files are signed. When uploading, “To be signed” is ticked for each PDF and its signers
+  and their order are chosen; PDFs have separate chains that run in parallel, and the same person can sign several PDFs
+  of the same document (signing each one). Each PDF has its own signed version, state and signing buttons on the
+  document card.
+- **For information** (replaces reviewing): on Word / Excel files, anyone who sees the document uploads their own version
+  and / or a comment of at most 256 characters, until an optional deadline. All contributions are visible in the
+  document; the author can delete them, and people can delete their own while it is open.
 
-### Modificat
-- Refuzul semnării se face pe un PDF: se anulează doar semnăturile acelui fișier, iar autorul îl repune în circulație
-  (cu o versiune nouă sau fără); documentul rămâne vizibil, iar celelalte PDF-uri își continuă semnarea.
-- E-mailurile de semnare și reamintirile spun ce PDF-uri are de semnat fiecare persoană; un singur e-mail pe document.
-- Asistenții AI (MCP): `signers` pe fiecare fișier în locul lui `signer_ids`, `informare`, iar `get_document` arată
-  lanțul, versiunea semnată și contribuțiile fiecărui fișier.
-- Datele existente se convertesc automat la pornire (și la importul unui backup vechi): lanțul unui document devine
-  lanțul fiecărui PDF al lui, refuzul trece pe fișiere, avizarea devine „spre informare”.
+### Changed
+- Refusing to sign applies to one PDF: only that file's signatures are cancelled, and the author puts it back into
+  circulation (with or without a new version); the document stays visible and the other PDFs carry on.
+- Signing e-mails and reminders say which PDFs each person has to sign; a single e-mail per document.
+- AI assistants (MCP): `signers` per file instead of `signer_ids`, `informare`, and `get_document` shows each file's
+  chain, signed version and contributions.
+- Existing data is converted automatically at startup (and when importing an old backup): a document's chain becomes the
+  chain of each of its PDFs, a refusal moves to the files, and reviewing becomes “for information”.
 
-### Eliminat
-- Pachetele de documente legate („Adaugă document legat”, „Leagă de alt document”); legăturile existente dispar,
-  documentele rămân neschimbate.
-- Editorul de documente în pagină (ONLYOFFICE) și setările lui. Versiunile salvate de el rămân descărcabile.
+### Removed
+- Bundles of linked documents (“Add a linked document”, “Link to another document”); existing links disappear, the
+  documents stay unchanged.
+- The in-page document editor (ONLYOFFICE) and its settings. Versions saved by it can still be downloaded.
 
 ## [1.1.0] - 2026-11-30
 
-### Adăugat
-- Server MCP pentru asistenții AI (`/api/mcp`): căutarea și citirea documentelor (inclusiv textul din Word, Excel,
-  PowerPoint și OpenDocument), verificarea semnăturilor, adăugarea și modificarea documentelor, retrimiterea
-  notificărilor. Asistentul lucrează în numele unui angajat, cu drepturile acestuia, printr-un jeton personal
-  creat din butonul „Asistent AI”. Accesul este oprit implicit și se pornește din Setări; acțiunile apar în jurnal
-  cu mențiunea `[AI: …]`.
-- Formularul de document este acum pe pași (date generale, fișiere, etichete și acces, semnare și avizare,
-  verificare), cu bară de progres, validarea fiecărui pas și un rezumat înainte de salvare. La modificarea unui
-  document se poate sări direct la orice pas și salva oricând.
-- Filigran discret cu numele, utilizatorul, data și ora, repetat pe tot ecranul (și peste ferestre și editor):
-  o captură de ecran arată cine a văzut informația și când.
+### Added
+- An MCP server for AI assistants (`/api/mcp`): searching and reading documents (including text from Word, Excel,
+  PowerPoint and OpenDocument), verifying signatures, adding and changing documents, resending notifications. The
+  assistant works on behalf of an employee, with their rights, through a personal token created from the “AI assistant”
+  button. Access is off by default and is turned on in Settings; actions appear in the log with `[AI: …]`.
+- The document form is now split into steps (general details, files, tags and access, signing and review, check), with a
+  progress bar, validation of each step and a summary before saving. When changing a document you can jump straight to
+  any step and save at any time.
+- A discreet watermark with the name, username, date and time, repeated over the whole screen (also over windows and the
+  editor): a screenshot shows who saw the information and when.
 
-### Modificat
-- Meniul contului (asistent AI, schimbarea parolei, ieșire) într-un singur buton cu inițialele, în bara de sus.
-- Listele goale (documente, notificări) au ilustrație, explicație și o acțiune („Șterge filtrele”, „Document nou”).
+### Changed
+- The account menu (AI assistant, changing the password, signing out) is a single button with the initials, in the top bar.
+- Empty lists (documents, notifications) have an illustration, an explanation and an action (“Clear filters”, “New document”).
 
-### Corectat
-- Când puntea de semnare FleetView nu poate fi folosită, mesajul spune acum cauza reală în locul unui
-  „nu răspunde” general: agentul refuză adresa site-ului (alt `emanagement_url`), browserul blochează
-  accesul la rețeaua locală, sau puntea nu este activată / nu a pornit pe acel calculator.
+### Fixed
+- When the FleetView signing bridge cannot be used, the message now gives the real cause instead of a general “not
+  responding”: the agent refuses the site's address (a different `emanagement_url`), the browser blocks access to the
+  local network, or the bridge is not enabled / has not started on that computer.
 
-### Securitate
-- Schimbarea sau resetarea parolei și dezactivarea contului revocă jetoanele AI ale persoanei.
-- **Jurnalul de audit nu mai poate fi modificat pe ascuns.** Fiecare înregistrare păstrează amprenta (SHA-256) celei
-  dinainte și pe a ei; o înregistrare modificată sau ștearsă din mijloc, chiar direct în fișierul bazei de date, rupe
-  lanțul, iar pagina Jurnal arată unde. Înregistrările de azi nu se mai pot șterge nici din afara aplicației.
-  Înregistrările mai vechi, de dinainte de această versiune, rămân fără amprentă și sunt numărate separat.
-- Un fișier se deschide în browser doar dacă și conținutul lui, nu doar numele, este PDF, PNG sau JPEG; altfel se
-  descarcă.
-- Programele și scripturile (.exe, .msi, .bat, .cmd, .ps1, .vbs, .js, .hta, .lnk, .jar…) nu se mai pot încărca, nici
-  din pagină, nici prin asistentul AI.
-- Curățarea manuală a jurnalului nu mai poate eșua imediat după miezul nopții (ora din jurnal este UTC).
+### Security
+- Changing or resetting the password and deactivating the account revoke the person's AI tokens.
+- **The audit log can no longer be altered unnoticed.** Every entry keeps the SHA-256 hash of the previous one and its
+  own; an entry modified or removed from the middle, even directly in the database file, breaks the chain, and the Log
+  page shows where. Today's entries can no longer be deleted even from outside the app. Older entries, from before this
+  version, stay without a hash and are counted separately.
+- A file opens in the browser only if its content, not just its name, is PDF, PNG or JPEG; otherwise it is downloaded.
+- Programs and scripts (.exe, .msi, .bat, .cmd, .ps1, .vbs, .js, .hta, .lnk, .jar…) can no longer be uploaded, neither
+  from the page nor through the AI assistant.
+- Manual log clean-up can no longer fail right after midnight (times in the log are UTC).
 
-### Performanță
-- Indexuri noi pentru căutările frecvente: fișierele unui document, documentele de semnat ale fiecăruia, filtrele
-  după etichetă, compartiment și persoană, documentele proprii, sesiunile și curățarea jurnalului. Pe o bază de test
-  cu 50 000 de documente, aceste interogări sunt de 4 până la 400 de ori mai rapide.
-- Fișierele se trimit pe bucăți la cerere (cereri `Range`): vizualizatorul PDF al browserului arată prima pagină a
-  unui fișier mare fără să aștepte tot fișierul. Descărcarea se consemnează o singură dată, nu pentru fiecare bucată.
+### Performance
+- New indexes for frequent lookups: a document's files, each person's documents to sign, the filters by tag, unit and
+  person, one's own documents, sessions and log clean-up. On a test database with 50,000 documents, these queries are 4
+  to 400 times faster.
+- Files are sent in pieces on request (`Range` requests): the browser's PDF viewer shows the first page of a large file
+  without waiting for the whole file. A download is logged once, not for every piece.
 
-### Aspect
-- Paleta comună a aplicațiilor Akulav: fundal gri-albăstrui, accent albastru (#2d6fe8, iar în tema întunecată
-  #5b9dff), în ambele teme.
+### Appearance
+- The common palette of the Akulav apps: a blue-gray background and a blue accent (#2d6fe8, or #5b9dff in the dark
+  theme), in both themes.
 
 ## [1.0.2] - 2026-11-21
 
-### Securitate
-- Semnăturile PDF: certificatele intermediare incluse în semnătură contează doar dacă sunt certificate de
-  autoritate (CA); un certificat obișnuit nu mai poate „emite” un certificat pe numele altcuiva.
-- Editorul ONLYOFFICE nu mai poate suprascrie un fișier după ce documentul a primit o semnătură.
-- Jurnalul de audit nu mai poate fi modificat (doar curățat, iar curățarea este consemnată).
-- Adăugarea, modificarea și ștergerea categoriilor și etichetelor apar acum în jurnalul de audit.
+### Security
+- PDF signatures: intermediate certificates included in a signature count only if they are certification authority (CA)
+  certificates; an ordinary certificate can no longer “issue” a certificate in someone else's name.
+- The ONLYOFFICE editor can no longer overwrite a file after the document has received a signature.
+- The audit log can no longer be modified (only cleaned up, and the clean-up is logged).
+- Adding, changing and deleting categories and tags now appear in the audit log.
 
-### Corectat
-- Un document nou nu își mai pierde fișierele dacă trimiterea e-mailului către semnatar eșuează.
+### Fixed
+- A new document no longer loses its files if sending the e-mail to the signer fails.
 
-### Modificat
-- Fontul Geist este servit de aplicație (latin + latin-ext), fără nicio cerere către alte servere.
-- Curățenie: stiluri și cod nefolosite eliminate.
+### Changed
+- The Geist font is served by the app (latin + latin-ext), without any request to other servers.
+- Clean-up: unused styles and code removed.
 
-### Eliminat
-- Actualizarea automată a bazelor de date create înainte de 1.0.1. O astfel de bază se pornește o dată cu
-  versiunea 1.0.1, apoi cu aceasta (aplicația explică asta la pornire).
+### Removed
+- The automatic upgrade of databases created before 1.0.1. Such a database must be started once with version 1.0.1, then
+  with this one (the app explains this at startup).
 
 ## [1.0.1] - 2026-11-20
 
-### Modificat
-- Documentație: un nou `docs/ARHITECTURA.md` (structura aplicației, regulile de acces, semnarea și copiile de
-  rezervă), cu legătură din README.
+### Changed
+- Documentation: a new architecture document (app structure, access rules, signing and backups), linked from the README.

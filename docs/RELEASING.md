@@ -1,40 +1,40 @@
-# Versiuni și publicare
+# Versions and releases
 
-e-Management ANSC urmează aceeași convenție de versiuni și publicare ca toate aplicațiile web Akulav (AkulavBox, AutoNode, Workshop, GirlfriendAI, e-Management ANSC, Michelle, University Archive).
+e-Management follows the same versioning and release convention as every Akulav web app (AkulavBox, AutoNode, Workshop, GirlfriendAI, e-Management, Michelle, University Archive).
 
-## Versiuni
+## Versions
 
-- **[Semantic Versioning](https://semver.org/)**: `MAJOR.MINOR.PATCH`. O schimbare incompatibilă (date, configurare sau API care nu mai funcționează ca înainte) → major; o funcție nouă → minor; o corectură → patch.
-- **Un singur fișier de versiune**, sursa adevărului: `version` din `package.json` (`package-lock.json` poartă același număr; `npm version X.Y.Z --no-git-tag-version` le schimbă pe amândouă). Serverul MCP o raportează în `serverInfo`.
-- **`CHANGELOG.md`** în formatul [Keep a Changelog](https://keepachangelog.com/). Modificările în lucru stau sub `## [Nelansat]`; la publicare secțiunea devine `## [X.Y.Z] - AAAA-LL-ZZ`, cu subsecțiunile `### Adăugat`, `### Modificat`, `### Corectat`, `### Eliminat` sau `### Securitate`. Cea mai nouă versiune este întotdeauna sus.
-- **Commit-ul de publicare** se numește `vX.Y.Z: <ce s-a schimbat, pe scurt>` și primește eticheta **`vX.Y.Z`**.
+- **[Semantic Versioning](https://semver.org/)**: `MAJOR.MINOR.PATCH`. An incompatible change (data, configuration or API that no longer works as before) → major; a new feature → minor; a fix → patch.
+- **A single version file**, the source of truth: `version` in `package.json` (`package-lock.json` carries the same number; `npm version X.Y.Z --no-git-tag-version` changes both). The MCP server reports it in `serverInfo`.
+- **`CHANGELOG.md`** in the [Keep a Changelog](https://keepachangelog.com/) format. Work in progress sits under `## [Unreleased]`; on release the section becomes `## [X.Y.Z] - YYYY-MM-DD`, with the subsections `### Added`, `### Changed`, `### Fixed`, `### Removed` or `### Security`. The newest version is always on top.
+- **The release commit** is called `vX.Y.Z: <what changed, in short>` and gets the tag **`vX.Y.Z`**.
 
-## Publicarea
+## Releasing
 
-1. Schimbați versiunea și mutați notele din `[Nelansat]` sub un titlu nou `## [X.Y.Z] - AAAA-LL-ZZ`.
-2. Verificați local: `bash .github/scripts/version.sh` afișează versiunea sau spune ce nu coincide.
-3. Commit `vX.Y.Z: …`, eticheta `vX.Y.Z`, apoi împingeți commit-ul și eticheta.
+1. Change the version and move the notes from `[Unreleased]` under a new `## [X.Y.Z] - YYYY-MM-DD` heading.
+2. Check locally: `bash .github/scripts/version.sh` prints the version or says what does not match.
+3. Commit `vX.Y.Z: …`, tag `vX.Y.Z`, then push the commit and the tag.
 
-Eticheta pornește [`.github/workflows/release.yml`](../.github/workflows/release.yml):
+The tag starts [`.github/workflows/release.yml`](../.github/workflows/release.yml):
 
-1. verificările CI rulează din nou ([`ci.yml`](../.github/workflows/ci.yml), apelat ca flux reutilizabil);
-2. `version.sh vX.Y.Z` verifică faptul că eticheta este egală cu `package.json` și că `CHANGELOG.md` are secțiunea versiunii, pe care o afișează;
-3. `gh release create` publică versiunea pe GitHub cu acea secțiune drept note. GitHub atașează singur **Source code (zip)** și **Source code (tar.gz)** (doar fișierele din git: fără `data/` și `node_modules/`);
-4. cele două arhive se descarcă exact cum le servește pagina versiunii, iar sumele lor SHA-256 se încarcă drept **`ecancelarie-X.Y.Z-SHA256SUMS.txt`**.
+1. the CI checks run again ([`ci.yml`](../.github/workflows/ci.yml), called as a reusable workflow);
+2. `version.sh vX.Y.Z` verifies that the tag equals `package.json` and that `CHANGELOG.md` has that version's section, which it prints;
+3. `gh release create` publishes the version on GitHub with that section as its notes. GitHub attaches **Source code (zip)** and **Source code (tar.gz)** by itself (only files in git: without `data/` and `node_modules/`);
+4. the two archives are downloaded exactly as the release page serves them, and their SHA-256 checksums are uploaded as **`emanagement-X.Y.Z-SHA256SUMS.txt`**.
 
-Nimic nu se compilează pe GitHub: aplicația rulează din sursă (`npm install`, `npm start`).
+Nothing is compiled on GitHub: the app runs from source (`npm install`, `npm start`).
 
-## Verificarea unei descărcări
+## Verifying a download
 
 ```bash
-sha256sum -c ecancelarie-X.Y.Z-SHA256SUMS.txt --ignore-missing
+sha256sum -c emanagement-X.Y.Z-SHA256SUMS.txt --ignore-missing
 ```
 
-(Pe Windows: `Get-FileHash ecancelarie-X.Y.Z.zip -Algorithm SHA256` și comparați cu rândul din fișier.)
+(On Windows: `Get-FileHash emanagement-X.Y.Z.zip -Algorithm SHA256`, then compare it with the line in the file.)
 
 ## CI
 
-[`ci.yml`](../.github/workflows/ci.yml) rulează la fiecare push pe `main` și la fiecare pull request, cu două joburi:
+[`ci.yml`](../.github/workflows/ci.yml) runs on every push to `main` and on every pull request, with two jobs:
 
-- **Version**: același în toate depozitele, `bash .github/scripts/version.sh`.
-- **Checks**: verificările proprii: `npm ci`, sintaxa fiecărui fișier sursă (`src/`, `scripts/`, `public/app.js`), apoi serverul pornit pe un folder de date gol trebuie să servească pagina, `app.js` și `/vendor/vue.js`, iar `/api/me` fără sesiune să răspundă `401`.
+- **Version**: the same in every repository, `bash .github/scripts/version.sh`.
+- **Checks**: this project's own checks: `npm ci`, the syntax of every source file (`src/`, `scripts/`, the modules in `public/`), the translations (`node scripts/check-i18n.js`), then the server, started on an empty data folder, must serve the page, `app.js`, `/lang.js` and `/vendor/vue.js`, and `/api/me` without a session must answer `401`.
