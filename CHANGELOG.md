@@ -4,6 +4,8 @@ Notable changes in e-Management. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-27
+
 ### Added
 
 - **The whole app in English and Romanian**: pages, error messages, e-mails and MCP tools. Everyone picks their language on the sign-in page or in the account menu, and e-mails follow the recipient's choice. **Settings → Default language** covers the sign-in page and the audit log; a new installation takes it from `APP_LANG`.

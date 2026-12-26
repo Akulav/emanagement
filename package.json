@@ -1,6 +1,6 @@
 {
   "name": "emanagement",
-  "version": "2.0.7",
+  "version": "2.1.0",
   "description": "Internal document management web app: registry, signing chains, notifications (Romanian and English)",
   "license": "SEE LICENSE IN LICENSE",
   "private": true,
