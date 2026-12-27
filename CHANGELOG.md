@@ -4,6 +4,8 @@ Notable changes in e-Management. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+## [2.1.1] - 2026-12-27
+
 ### Fixed
 
 - Changing **Settings → Default language** now also switches the administrator's own account. Before, a language picked earlier in the account menu kept winning, so the change seemed to do nothing, even after a reload.
