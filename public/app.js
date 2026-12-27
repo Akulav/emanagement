@@ -3174,7 +3174,7 @@ const AuditView = {
 // ---------- setări ----------
 const SettingsView = {
   components: { BackupView },
-  data: () => ({ f: null, busy: false, testTo: '', langs: LANGS }),
+  data: () => ({ f: null, busy: false, testTo: '', langs: LANGS, savedLang: '' }),
   async mounted() {
     await run(async () => this.fill(await api('/api/admin/settings')));
     this.testTo = store.me.email || '';
@@ -3182,11 +3182,15 @@ const SettingsView = {
   methods: {
     fill(s) {
       this.f = { ...s, smtp_pass: '', clear_password: false };
+      this.savedLang = s.default_lang;
       store.me.mailEnabled = !!s.smtp_host;
     },
     async save() {
       this.busy = true;
-      await run(async () => this.fill(await api('/api/admin/settings', { method: 'PUT', body: this.f })), tr('Setările au fost salvate.'));
+      const before = this.savedLang;
+      const ok = await run(async () => this.fill(await api('/api/admin/settings', { method: 'PUT', body: this.f })), tr('Setările au fost salvate.'));
+      // limba aleasă anterior în cont ar ascunde noua limbă implicită, deci schimbarea se aplică și administratorului
+      if (ok && this.savedLang !== before) await chooseLang(this.savedLang);
       this.busy = false;
     },
     async test() {
@@ -3249,7 +3253,7 @@ const SettingsView = {
           </form>
           <form class="card panel" @submit.prevent="save">
             <div class="panel-head"><h2>{{ tr('Limba implicită') }}</h2></div>
-            <p class="muted small">{{ tr('Pentru pagina de autentificare, jurnal și angajații care nu și-au ales o limbă din meniul contului.') }}</p>
+            <p class="muted small">{{ tr('Pentru pagina de autentificare, jurnal și angajații care nu și-au ales o limbă din meniul contului. Schimbarea ei se aplică și contului dvs.') }}</p>
             <div class="panel-foot">
               <div class="addrow grow">
                 <select v-model="f.default_lang" :aria-label="tr('Limba implicită')"><option v-for="l in langs" :key="l[0]" :value="l[0]">{{ l[1] }}</option></select>

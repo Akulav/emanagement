@@ -663,7 +663,7 @@ export default {
   "Prin jetoane personale (butonul „Asistent AI”), un asistent precum Claude lucrează în numele angajatului, cu aceleași drepturi. Nu poate semna sau șterge; acțiunile apar în jurnal cu [AI]. Oprirea blochează imediat toate jetoanele.": "Through personal tokens (the “AI assistant” button), an assistant such as Claude works on the employee's behalf, with the same rights. It cannot sign or delete; its actions appear in the log with [AI]. Turning this off blocks all tokens immediately.",
   "Permite accesul asistenților AI": "Allow access for AI assistants",
   "Limba implicită": "Default language",
-  "Pentru pagina de autentificare, jurnal și angajații care nu și-au ales o limbă din meniul contului.": "For the sign-in page, the log and employees who have not chosen a language in the account menu.",
+  "Pentru pagina de autentificare, jurnal și angajații care nu și-au ales o limbă din meniul contului. Schimbarea ei se aplică și contului dvs.": "For the sign-in page, the log and employees who have not chosen a language in the account menu. Changing it also applies to your own account.",
   "E-mail de test": "Test e-mail",
   "Salvați întâi setările SMTP, apoi trimiteți un e-mail de test pentru a verifica serverul, contul și expeditorul.": "Save the SMTP settings first, then send a test e-mail to check the server, the account and the sender.",
   "adresa@exemplu.md": "address@example.com",
